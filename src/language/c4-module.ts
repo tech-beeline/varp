@@ -35,6 +35,7 @@ import { C4ParserErrorMessageProvider } from './c4-parser-error-handler';
 import { C4Lexer, C4TokenBuilder } from './c4-lexer';
 import { C4Linker } from './c4-linker';
 import { C4DocumentValidator } from './c4-document-validator';
+import { C4Formatter } from './c4-formatter';
 import { createC4CompletionParser } from './c4-completion-parser';
 
 export type C4AddedServices = {
@@ -99,7 +100,8 @@ export const C4Module: Module<C4Services, PartialLangiumServices & C4AddedServic
         HoverProvider: (services: C4Services) => new C4HoverProvider(services),
         InlayHintProvider: () => new C4InlayHintProvider(),
         DocumentLinkProvider: (services: C4Services) => new C4DocumentLinkProvider(services),
-        CodeLensProvider: (services: C4Services) => new C4CodeLensProvider(services)
+        CodeLensProvider: (services: C4Services) => new C4CodeLensProvider(services),
+        Formatter: () => new C4Formatter()
     },
     generation: {
         C4JsonGenerator: (services: C4Services) => new C4JsonGenerator(services),

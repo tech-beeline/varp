@@ -52,6 +52,7 @@ written for Structurizr parses, validates and renders here the same way, unchang
 - **Syntax highlighting** with a generated TextMate grammar
 - **Semantic tokens** (macros, classes, properties)
 - **Inlay hints** — inline `name:`, `description:`, `technology:` labels
+- **Formatting** — aligns indentation for the whole document, the selected range, or the current line while typing (`}` and Enter)
 - **Document links** — `Ctrl+Click` on `!include` paths and `extendsUri` to navigate
 - **Scope provider** — hierarchical identifiers and cross-file references
 - **CodeLens** — actions above each view and above the workspace

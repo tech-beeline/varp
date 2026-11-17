@@ -21,6 +21,7 @@ import { C4Validator, registerValidationChecks } from './c4-validator';
 import { C4InlayHintProvider } from './c4-inlay-hints';
 import { C4DocumentLinkProvider } from './c4-document-link';
 import { C4CodeLensProvider } from './c4-code-lens';
+import { C4CodeActionProvider } from './c4-code-action-provider';
 import { C4CompletionProvider } from './c4-completion-provider';
 import { C4HoverProvider } from './c4-hover-provider';
 import { C4ScopeProvider } from './c4-scope-provider';
@@ -108,6 +109,7 @@ export const C4Module: Module<C4Services, PartialLangiumServices & C4AddedServic
         InlayHintProvider: () => new C4InlayHintProvider(),
         DocumentLinkProvider: (services: C4Services) => new C4DocumentLinkProvider(services),
         CodeLensProvider: (services: C4Services) => new C4CodeLensProvider(services),
+        CodeActionProvider: () => new C4CodeActionProvider(),
         Formatter: () => new C4Formatter()
     },
     generation: {

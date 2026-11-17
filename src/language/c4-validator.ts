@@ -14,9 +14,9 @@
 	limitations under the License.
 */
 
-import { AstNode, AstUtils, isAstNode, WorkspaceCache, type ValidationAcceptor, type ValidationChecks } from 'langium';
+import { AstNode, AstUtils, GrammarUtils, isAstNode, WorkspaceCache, type ValidationAcceptor, type ValidationChecks } from 'langium';
 import { URI } from 'vscode-uri';
-import type { DiagnosticRelatedInformation } from 'vscode-languageserver';
+import { Range, type DiagnosticRelatedInformation } from 'vscode-languageserver';
 import { StyleDescriptionProperty, InstancesProperty, isArchetypeDefinition, isArchetypeInstance, isComponent, isComponentView, isContainer, isContainerInstance, isContainerView, isCustomElement, isCustomView, isDeploymentGroup, isGenericInstance, isDeploymentNode, isDeploymentView, isDynamicView, isFilteredView, isImageView, isInfrastructureNode, isNamedElement, isPerson, isRelationship, isSoftwareSystem, isGroup, isSoftwareSystemInstance, isSystemContextView, isSystemLandscapeView, NamedElement, ViewsBlock, type C4AstType, type C4Document, type Workspace, PropertyItem, isDeploymentEnvironment, Include, SoftwareSystem, IconProperty, ThemeProperty, DocsDirective, AdrsDirective, PositionProperty, OpacityProperty, ThicknessProperty, FontSizeProperty, WidthProperty, HeightProperty, StrokeWidthProperty, AutoLayoutProperty, TerminologyBlock, HealthCheck, DeploymentNode, Group, isPropertiesBlock, isModelBlock, ModelBlock, isPropertyItem, IconPositionProperty, isImplicitRelationship, isImpliedRelationshipsProperty, type StringLiteralExpression, isElementEqExpression, isElementNotEqExpression, isBinaryExpression, isSingleElementExpression, isStringLiteralExpression, isExcludeProperty, type ExcludeProperty, type ViewExpression } from '../generated/ast';
 import type { C4Services } from './c4-module';
 import { getBlockTokens, isTypeAllowedInBlock } from './c4-tokens';
@@ -411,11 +411,29 @@ interface CollectedTopLevelElement extends DuplicateOccurrence {
     element: any;
 }
 
-/** A `technology` value together with the AST node it was declared on. */
-interface TechnologySource {
+/** Diagnostic code of a technology the radar knows under a different label. */
+export const TECHNOLOGY_SUGGESTION = 'technology-suggestion';
+
+/** Payload of a technology diagnostic that offers a replacement label. */
+export interface TechnologySuggestionData {
+    code: typeof TECHNOLOGY_SUGGESTION;
+    suggestion: string;
+}
+
+/** A technology name with the offsets that spell it inside its property token. */
+interface TechnologySpan {
     name: string;
+    /** Offsets inside the token; undefined when the name cannot be mapped to it. */
+    start?: number;
+    end?: number;
+}
+
+/** A `technology` value together with the AST node it was declared on. */
+interface TechnologySource extends TechnologySpan {
     node: AstNode;
-    property?: string;
+    property: string;
+    /** Index within an array property (`technologyParts`). */
+    index?: number;
 }
 
 /**
@@ -436,19 +454,41 @@ function radarRingOf(rings: TechRadarRings, name: string, allowProtocolPort: boo
 }
 
 /**
+ * Splits a technology value on commas and records where each name starts and
+ * ends in the raw token, so a diagnostic can underline the name itself instead
+ * of the whole value.
+ */
+function splitTechnology(raw: string): TechnologySpan[] {
+    const text = C4Utils.stripQuotes(raw);
+    if (!text) return [];
+    // stripQuotes also unescapes, so the cleaned text is not always a substring.
+    // When it is, offsets in the cleaned text translate to the token one-to-one.
+    const base = raw.indexOf(text);
+    const spans: TechnologySpan[] = [];
+    let cursor = 0;
+    for (const chunk of text.split(',')) {
+        const name = chunk.trim();
+        if (name) {
+            const start = base < 0 ? undefined : base + cursor + chunk.indexOf(name);
+            spans.push({ name, start, end: start === undefined ? undefined : start + name.length });
+        }
+        cursor += chunk.length + 1;
+    }
+    return spans;
+}
+
+/**
  * Collects the technologies an element or relationship declares, keeping the
- * origin of each value so a diagnostic can be anchored to it. Values are split
- * on commas, which is how a technology list is written in the DSL.
+ * origin of each value so a diagnostic can be anchored to it.
  */
 function technologySources(node: AstNode): TechnologySource[] {
     const record = node as unknown as Record<string, unknown>;
     const sources: TechnologySource[] = [];
 
-    const push = (raw: unknown, origin: AstNode, property?: string) => {
+    const push = (raw: unknown, origin: AstNode, property: string, index?: number) => {
         if (typeof raw !== 'string') return;
-        for (const part of C4Utils.stripQuotes(raw).split(',')) {
-            const name = part.trim();
-            if (name) sources.push({ name, node: origin, property });
+        for (const span of splitTechnology(raw)) {
+            sources.push({ ...span, node: origin, property, index });
         }
     };
 
@@ -456,10 +496,22 @@ function technologySources(node: AstNode): TechnologySource[] {
     for (const item of (record.techProps as any[] | undefined) ?? []) {
         push(item?.value, item as AstNode, 'value');
     }
-    for (const part of (record.technologyParts as unknown[] | undefined) ?? []) {
-        push(part, node, 'technology');
-    }
+    ((record.technologyParts as unknown[] | undefined) ?? []).forEach((part, index) => {
+        push(part, node, 'technologyParts', index);
+    });
     return sources;
+}
+
+/** Range of the name inside its property token, or `undefined` when unavailable. */
+function technologyRange(source: TechnologySource): Range | undefined {
+    if (source.start === undefined || source.end === undefined) return undefined;
+    const token = GrammarUtils.findNodeForProperty(source.node.$cstNode, source.property, source.index);
+    const document = AstUtils.getDocument(source.node);
+    if (!token || !document) return undefined;
+    return Range.create(
+        document.textDocument.positionAt(token.offset + source.start),
+        document.textDocument.positionAt(token.offset + source.end)
+    );
 }
 
 /** Whether the document declares any node at all; an empty or comment-only file declares none. */
@@ -1626,14 +1678,17 @@ export class C4Validator {
         const rings = radar.current();
         if (!rings || rings.size === 0) return;
 
-        const report = (
-            sources: TechnologySource[],
-            message: (names: string) => string
-        ) => {
-            if (sources.length === 0) return;
-            const names = sources.map(source => `'${source.name}'`).join(', ');
-            const anchor = sources[0];
-            accept('warning', message(names), { node: anchor.node, property: anchor.property });
+        const report = (source: TechnologySource, message: string, suggestion?: string) => {
+            const range = technologyRange(source);
+            accept('warning', message, {
+                node: source.node,
+                property: source.property,
+                index: source.index,
+                ...(range ? { range } : {}),
+                // The quick fix replaces the exact name, so it is only offered
+                // when the diagnostic covers that name and not the whole value.
+                ...(suggestion && range ? { data: { code: TECHNOLOGY_SUGGESTION, suggestion } } : {})
+            });
         };
 
         const nodes: AstNode[] = [root, ...AstUtils.streamAllContents(root)];
@@ -1643,9 +1698,6 @@ export class C4Validator {
 
             // Only a relationship may name the protocol and the port together.
             const relationshipNode = isRelationship(node) || isImplicitRelationship(node);
-            const onHold: TechnologySource[] = [];
-            const underAssess: TechnologySource[] = [];
-            const unknown: TechnologySource[] = [];
             const seen = new Set<string>();
             for (const source of sources) {
                 const key = source.name.toLowerCase();
@@ -1653,20 +1705,15 @@ export class C4Validator {
                 seen.add(key);
 
                 const ring = radarRingOf(rings, source.name, relationshipNode);
-                if (radar.isHold(ring)) onHold.push(source);
-                else if (radar.isAssess(ring)) underAssess.push(source);
-                else if (ring === undefined) unknown.push(source);
-            }
-
-            report(onHold, names => `On hold in the tech radar: ${names}.`);
-            report(underAssess, names => `Under assessment in the tech radar: ${names}.`);
-            for (const source of unknown) {
-                const suggestion = suggestTechnology(rings, source.name);
-                const hint = suggestion ? ` Did you mean '${suggestion}'?` : '';
-                accept('warning', `Not found in the tech radar: '${source.name}'.${hint}`, {
-                    node: source.node,
-                    property: source.property
-                });
+                if (radar.isHold(ring)) {
+                    report(source, `On hold in the tech radar: '${source.name}'.`);
+                } else if (radar.isAssess(ring)) {
+                    report(source, `Under assessment in the tech radar: '${source.name}'.`);
+                } else if (ring === undefined) {
+                    const suggestion = suggestTechnology(rings, source.name);
+                    const hint = suggestion ? ` Did you mean '${suggestion}'?` : '';
+                    report(source, `Not found in the tech radar: '${source.name}'.${hint}`, suggestion);
+                }
             }
         }
     }

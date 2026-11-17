@@ -17,9 +17,11 @@
 import { describe, it, expect } from 'vitest';
 import { EmptyFileSystem } from 'langium';
 import { URI } from 'vscode-uri';
+import { CodeActionKind, TextEdit, type CodeAction } from 'vscode-languageserver';
 import { createC4Services } from './c4-module';
 import { HttpCache } from './http-cache';
 import { TechRadar } from './c4-techradar';
+import { C4CodeActionProvider } from './c4-code-action-provider';
 
 const RADAR = JSON.stringify([
 	{ label: 'Kafka', ring: { id: 1, name: 'Hold', order: 1 } },
@@ -30,14 +32,34 @@ const RADAR = JSON.stringify([
 	{ label: 'PostgreSQL', ring: { id: 4, name: 'Adopt', order: 4 } }
 ]);
 
-/** Builds the document with the given radar and returns its diagnostic messages. */
-async function build(content: string, radar?: TechRadar): Promise<string[]> {
+/** Builds the document with the given radar. */
+async function buildDocument(content: string, radar?: TechRadar) {
 	const services = createC4Services({ connection: undefined as any, ...EmptyFileSystem }).C4;
 	if (radar) services.validation.C4Validator.techRadar = radar;
 	const doc = services.shared.workspace.LangiumDocumentFactory.fromString(content, URI.parse('file:///techradar.dsl'));
 	services.shared.workspace.LangiumDocuments.addDocument(doc);
 	await services.shared.workspace.DocumentBuilder.build([doc], { validation: true });
-	return (doc.diagnostics ?? []).map(d => (typeof d.message === 'string' ? d.message : d.message.value));
+	return doc;
+}
+
+function messageOf(diagnostic: { message: string | { value: string } }): string {
+	return typeof diagnostic.message === 'string' ? diagnostic.message : diagnostic.message.value;
+}
+
+/** Builds the document with the given radar and returns its diagnostic messages. */
+async function build(content: string, radar?: TechRadar): Promise<string[]> {
+	const doc = await buildDocument(content, radar);
+	return (doc.diagnostics ?? []).map(messageOf);
+}
+
+/** Builds the document and returns each message with the source text its range covers. */
+async function buildRanges(content: string, radar: TechRadar): Promise<Array<{ message: string; text: string }>> {
+	const doc = await buildDocument(content, radar);
+	const document = doc.textDocument;
+	return (doc.diagnostics ?? []).map(diagnostic => ({
+		message: messageOf(diagnostic),
+		text: content.slice(document.offsetAt(diagnostic.range.start), document.offsetAt(diagnostic.range.end))
+	}));
 }
 
 /** A radar instance whose data is already cached. */
@@ -64,9 +86,12 @@ describe('technology on hold', () => {
 		expect(messages).toEqual(["On hold in the tech radar: 'Kafka'."]);
 	});
 
-	it('lists every held technology of a declaration in one warning', async () => {
+	it('warns about each held technology of a declaration', async () => {
 		const messages = await build(declared('Kafka, COBOL'), await loadedRadar(RADAR));
-		expect(messages).toEqual(["On hold in the tech radar: 'Kafka', 'COBOL'."]);
+		expect(messages).toEqual([
+			"On hold in the tech radar: 'Kafka'.",
+			"On hold in the tech radar: 'COBOL'."
+		]);
 	});
 
 	it('warns about a technology under assessment', async () => {
@@ -86,7 +111,7 @@ describe('technology on hold', () => {
 		]);
 	});
 
-	it('groups the technologies by status in one warning per status', async () => {
+	it('reports each restricted technology on its own', async () => {
 		const messages = await build(declared('Kafka, Angular, SomeNewTech'), await loadedRadar(RADAR));
 		expect(messages).toEqual([
 			"On hold in the tech radar: 'Kafka'.",
@@ -189,5 +214,101 @@ describe('technology on hold', () => {
 	it('does not look up the protocol of an element technology', async () => {
 		const messages = await build(declared('TLS:1521'), await loadedRadar(RADAR));
 		expect(messages).toEqual(["Not found in the tech radar: 'TLS:1521'."]);
+	});
+});
+
+describe('technology highlight', () => {
+	it('underlines only the offending name of a technology list', async () => {
+		const ranges = await buildRanges(declared('Kafka, Java'), await loadedRadar(RADAR));
+		expect(ranges).toEqual([
+			{ message: "On hold in the tech radar: 'Kafka'.", text: 'Kafka' }
+		]);
+	});
+
+	it('underlines the positional technology without its quotes', async () => {
+		const ranges = await buildRanges(declared('Kafka'), await loadedRadar(RADAR));
+		expect(ranges).toEqual([
+			{ message: "On hold in the tech radar: 'Kafka'.", text: 'Kafka' }
+		]);
+	});
+
+	it('underlines a technology declared as a property', async () => {
+		const content = `workspace {
+    model {
+        system = softwareSystem "System" {
+            container "Container" {
+                technology "Kafka"
+            }
+        }
+    }
+}`;
+		const ranges = await buildRanges(content, await loadedRadar(RADAR));
+		expect(ranges).toEqual([
+			{ message: "On hold in the tech radar: 'Kafka'.", text: 'Kafka' }
+		]);
+	});
+
+	it('underlines the technology of a relationship with a port', async () => {
+		const content = `workspace {
+    model {
+        a = softwareSystem "A"
+        b = softwareSystem "B"
+        a -> b "Uses" "Kafka:9092"
+    }
+}`;
+		const ranges = await buildRanges(content, await loadedRadar(RADAR));
+		expect(ranges).toEqual([
+			{ message: "On hold in the tech radar: 'Kafka:9092'.", text: 'Kafka:9092' }
+		]);
+	});
+
+	it('underlines every part of a comma-separated relationship technology', async () => {
+		const content = `workspace {
+    model {
+        a = softwareSystem "A"
+        b = softwareSystem "B"
+        a -> b "Uses" "Kafka", "COBOL"
+    }
+}`;
+		const ranges = await buildRanges(content, await loadedRadar(RADAR));
+		expect(ranges).toEqual([
+			{ message: "On hold in the tech radar: 'Kafka'.", text: 'Kafka' },
+			{ message: "On hold in the tech radar: 'COBOL'.", text: 'COBOL' }
+		]);
+	});
+});
+
+describe('technology quick fix', () => {
+	async function actions(technology: string): Promise<CodeAction[]> {
+		const doc = await buildDocument(declared(technology), await loadedRadar(RADAR));
+		const diagnostic = (doc.diagnostics ?? [])[0];
+		const provider = new C4CodeActionProvider();
+		return await provider.getCodeActions(doc, {
+			textDocument: { uri: doc.textDocument.uri },
+			range: diagnostic.range,
+			context: { diagnostics: [diagnostic] }
+		}) as CodeAction[];
+	}
+
+	it('replaces the technology with the radar label', async () => {
+		const doc = await buildDocument(declared('PostgreSQL 14'), await loadedRadar(RADAR));
+		const diagnostic = (doc.diagnostics ?? [])[0];
+		const provider = new C4CodeActionProvider();
+		const result = await provider.getCodeActions(doc, {
+			textDocument: { uri: doc.textDocument.uri },
+			range: diagnostic.range,
+			context: { diagnostics: [diagnostic] }
+		}) as CodeAction[];
+
+		expect(result).toHaveLength(1);
+		expect(result[0].title).toBe("Replace with 'PostgreSQL'");
+		expect(result[0].kind).toBe(CodeActionKind.QuickFix);
+		expect(result[0].edit?.changes?.[doc.textDocument.uri]).toEqual([
+			TextEdit.replace(diagnostic.range, 'PostgreSQL')
+		]);
+	});
+
+	it('offers no replacement when no radar label is close', async () => {
+		expect(await actions('SomeNewTech')).toEqual([]);
 	});
 });

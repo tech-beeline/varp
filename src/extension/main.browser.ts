@@ -17,6 +17,7 @@
 import * as vscode from 'vscode';
 import { LanguageClient, type LanguageClientOptions } from 'vscode-languageclient/browser';
 import { init, registerWorkspaceFileRequests, setLanguageClient } from './init';
+import { registerArchopsRequests } from './archops-fetch';
 
 let client: LanguageClient;
 
@@ -37,6 +38,7 @@ export function activate(context: vscode.ExtensionContext): void {
     client = new LanguageClient('c4', 'C4', worker, clientOptions);
     // The server forwards workspace reads here, so register before it starts.
     registerWorkspaceFileRequests(client);
+    registerArchopsRequests(client);
     client.start().then(() => {
         setLanguageClient(client);
     });

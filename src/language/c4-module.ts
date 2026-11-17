@@ -37,6 +37,7 @@ import { C4Linker } from './c4-linker';
 import { C4DocumentValidator } from './c4-document-validator';
 import { C4Formatter } from './c4-formatter';
 import { createC4CompletionParser } from './c4-completion-parser';
+import { TechRadar } from './c4-techradar';
 
 export type C4AddedServices = {
     workspace: {
@@ -45,6 +46,9 @@ export type C4AddedServices = {
    validation: {
        C4Validator: C4Validator
    },
+    techRadar: {
+        TechRadar: TechRadar
+    },
     generation: {
         C4JsonGenerator: C4JsonGenerator,
         C4GeneratorHandler: C4GeneratorHandler
@@ -95,6 +99,9 @@ export const C4Module: Module<C4Services, PartialLangiumServices & C4AddedServic
        C4Validator: () => new C4Validator(),
        DocumentValidator: (services: C4Services) => new C4DocumentValidator(services)
    },
+    techRadar: {
+        TechRadar: () => new TechRadar()
+    },
     lsp: {
         CompletionProvider: (services: C4Services) => new C4CompletionProvider(services),
         HoverProvider: (services: C4Services) => new C4HoverProvider(services),

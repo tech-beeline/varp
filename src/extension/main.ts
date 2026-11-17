@@ -18,6 +18,7 @@ import * as path from 'path';
 import { LanguageClient, type LanguageClientOptions, type ServerOptions, TransportKind } from 'vscode-languageclient/node';
 import { commands, ExtensionContext } from 'vscode';
 import { init, setLanguageClient } from './init';
+import { registerArchopsRequests } from './archops-fetch';
 import { disposeMCP, initMCP } from './mcp/controller';
 
 let client: LanguageClient;
@@ -61,6 +62,9 @@ export function activate(context: ExtensionContext): void {
     };
 
     client = new LanguageClient('c4', 'C4', serverOptions, clientOptions);
+    // The server asks the host for the tech radar, so the handler must be in place
+    // before the first build.
+    registerArchopsRequests(client);
     client.start().then(() => {
         setLanguageClient(client);
         // Start the built-in MCP server if varp.mcp.autoStart is enabled

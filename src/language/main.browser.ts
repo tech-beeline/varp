@@ -39,9 +39,10 @@ import { startLanguageServer } from 'langium/lsp';
 import { BrowserMessageReader, BrowserMessageWriter, createConnection } from 'vscode-languageserver/browser';
 import { URI } from 'vscode-uri';
 import { createC4Services } from './c4-module';
-import { HttpCache, defaultFetcher, validateTheme } from './http-cache';
+import { HttpCache, defaultFetcher, validateTheme, type FetchResult } from './http-cache';
 import { withClientFileSystem, withUnsupportedSyncMethods } from './c4-binary-file-system';
 import { DEFAULT_THEME_JSON, isDefaultThemeUrl } from './c4-default-theme';
+import { TECH_RADAR_PATH, TECH_RADAR_TTL } from './c4-techradar';
 
 // Create LSP connection using browser-based message transport
 // (postMessage API instead of Node.js stdin/stdout)
@@ -95,6 +96,14 @@ const { shared, C4 } = createC4Services({
     connection,
     fileSystemProvider: () => baseProvider
 });
+
+// The tech radar is fetched by the extension host, which holds the server
+// credentials. It gets a cache and TTL of its own: the shared cache above serves
+// includes and themes, which are refreshed far more often.
+C4.techRadar.TechRadar.configure(new HttpCache(
+    async () => await connection.sendRequest<FetchResult>('c4/fetchArchops', { path: TECH_RADAR_PATH }),
+    TECH_RADAR_TTL
+));
 
 // ─── Workspace Updated Notification ────────────────────────────────────────
 // After a build, notify the client with the workspace's view list so it can

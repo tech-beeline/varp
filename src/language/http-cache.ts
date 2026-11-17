@@ -94,6 +94,30 @@ export class HttpCache {
 	}
 
 	/**
+	 * Reads a remote document without waiting for the network.
+	 *
+	 * Returns the cached text when a fresh, valid entry exists. Otherwise schedules
+	 * a background download (fire-and-forget, failures are swallowed by the cache)
+	 * and returns `undefined` immediately. A fresh *invalid* entry is not retried,
+	 * so a failing source cannot produce a request per call.
+	 *
+	 * Only callers whose work must not be delayed (editor diagnostics) use this;
+	 * everything else keeps `readRemoteWithCache`, which resolves once the document
+	 * is available.
+	 */
+	public readCachedOrLoadInBackground(url: string): string | undefined {
+		const cached = this.cache.get(url);
+		if (cached && this.isFresh(cached)) {
+			return cached.valid ? (cached.content as string) : undefined;
+		}
+
+		// No entry or a stale one: refresh it in the background. Concurrent callers
+		// share the in-flight request, so repeated calls issue a single fetch.
+		void this.readRemoteWithCache(url).catch(() => { /* the next call reads the cached outcome */ });
+		return undefined;
+	}
+
+	/**
 	 * Reads a remote document through the cache.
 	 *
 	 * - Fetches (via the provided fetcher) when no fresh entry exists.

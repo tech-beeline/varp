@@ -25,6 +25,8 @@ import { C4Utils, declaredIdentifier } from './c4-utils';
 import type { ViewKeyProvider } from './c4-viewkey-provider';
 import { parseQuotedFilterText } from './c4-quoted-filter';
 import { canonicalElementName, findDuplicateRelationships, type DeclaredRelationship } from './c4-implied-relationships';
+import type { TechRadar, TechRadarRings } from './c4-techradar';
+import { suggestTechnology } from './c4-techradar';
 
 /** Normalizes lowercase shape names to Structurizr PascalCase format (Box, RoundedBox, Cylinder, etc.) */
 export const SHAPE_NORMALIZE: Record<string, string> = {
@@ -131,6 +133,7 @@ export function registerValidationChecks(services: C4Services) {
     const validator = services.validation.C4Validator;
     validator.sharedServices = services.shared;
     validator.viewKeyProvider = services.workspace.ViewKeyProvider;
+    validator.techRadar = services.techRadar.TechRadar;
 
     const checks: ValidationChecks<C4AstType> = {
         IconPositionProperty: [
@@ -148,7 +151,8 @@ export function registerValidationChecks(services: C4Services) {
             (node, accept) => validator.checkSingleWorkspace(node, accept),
             (node, accept) => validator.checkRootContentOutsideWorkspace(node, accept),
             (node, accept) => validator.checkDuplicateRelationships(node, accept),
-            (node, accept) => validator.checkWorkspaceDefinition(node, accept)
+            (node, accept) => validator.checkWorkspaceDefinition(node, accept),
+            (node, accept) => validator.checkTechnologiesAgainstRadar(node, accept)
         ],
         ModelBlock: [
             (node, accept) => validator.checkIncludeElements(node, accept, 'ModelBlock')
@@ -407,6 +411,57 @@ interface CollectedTopLevelElement extends DuplicateOccurrence {
     element: any;
 }
 
+/** A `technology` value together with the AST node it was declared on. */
+interface TechnologySource {
+    name: string;
+    node: AstNode;
+    property?: string;
+}
+
+/**
+ * Looks a technology up in the radar. A relationship technology may name the
+ * protocol and the port joined by a colon (`TLS:1521`): the full value is
+ * checked first, and only when it is unknown is the part before the colon
+ * looked up.
+ */
+function radarRingOf(rings: TechRadarRings, name: string, allowProtocolPort: boolean): string | undefined {
+    const direct = rings.get(name.toLowerCase());
+    if (direct !== undefined) return direct.ring;
+    if (!allowProtocolPort) return undefined;
+
+    const separator = name.indexOf(':');
+    if (separator <= 0) return undefined;
+    const protocol = name.slice(0, separator).trim();
+    return protocol ? rings.get(protocol.toLowerCase())?.ring : undefined;
+}
+
+/**
+ * Collects the technologies an element or relationship declares, keeping the
+ * origin of each value so a diagnostic can be anchored to it. Values are split
+ * on commas, which is how a technology list is written in the DSL.
+ */
+function technologySources(node: AstNode): TechnologySource[] {
+    const record = node as unknown as Record<string, unknown>;
+    const sources: TechnologySource[] = [];
+
+    const push = (raw: unknown, origin: AstNode, property?: string) => {
+        if (typeof raw !== 'string') return;
+        for (const part of C4Utils.stripQuotes(raw).split(',')) {
+            const name = part.trim();
+            if (name) sources.push({ name, node: origin, property });
+        }
+    };
+
+    push(record.technology, node, 'technology');
+    for (const item of (record.techProps as any[] | undefined) ?? []) {
+        push(item?.value, item as AstNode, 'value');
+    }
+    for (const part of (record.technologyParts as unknown[] | undefined) ?? []) {
+        push(part, node, 'technology');
+    }
+    return sources;
+}
+
 /** Whether the document declares any node at all; an empty or comment-only file declares none. */
 function hasDeclarations(doc: C4Document): boolean {
     const record = doc as unknown as Record<string, unknown>;
@@ -422,6 +477,7 @@ function hasDeclarations(doc: C4Document): boolean {
 export class C4Validator {
     public sharedServices: any;
     public viewKeyProvider?: ViewKeyProvider;
+    public techRadar?: TechRadar;
     /** Workspace-wide `structurizr.groupSeparator` lookup, evicted on any workspace update. */
     private groupSeparatorCache?: WorkspaceCache<string, boolean>;
 
@@ -1557,6 +1613,63 @@ export class C4Validator {
 
     /** Placeholder for workspace-level validation (currently unused) */
     checkWorkspace(workspace: Workspace, accept: ValidationAcceptor): void {}
+
+    /**
+     * Warns about technologies the tech radar restricts or does not know: the ones
+     * in the hold and assess rings, and the ones the radar does not list at all.
+     * The radar is read from the cache only: while it is unknown (first open,
+     * refresh in flight) the check stays silent instead of delaying the diagnostics.
+     */
+    checkTechnologiesAgainstRadar(root: C4Document, accept: ValidationAcceptor): void {
+        const radar = this.techRadar;
+        if (!radar) return;
+        const rings = radar.current();
+        if (!rings || rings.size === 0) return;
+
+        const report = (
+            sources: TechnologySource[],
+            message: (names: string) => string
+        ) => {
+            if (sources.length === 0) return;
+            const names = sources.map(source => `'${source.name}'`).join(', ');
+            const anchor = sources[0];
+            accept('warning', message(names), { node: anchor.node, property: anchor.property });
+        };
+
+        const nodes: AstNode[] = [root, ...AstUtils.streamAllContents(root)];
+        for (const node of nodes) {
+            const sources = technologySources(node);
+            if (sources.length === 0) continue;
+
+            // Only a relationship may name the protocol and the port together.
+            const relationshipNode = isRelationship(node) || isImplicitRelationship(node);
+            const onHold: TechnologySource[] = [];
+            const underAssess: TechnologySource[] = [];
+            const unknown: TechnologySource[] = [];
+            const seen = new Set<string>();
+            for (const source of sources) {
+                const key = source.name.toLowerCase();
+                if (seen.has(key)) continue;
+                seen.add(key);
+
+                const ring = radarRingOf(rings, source.name, relationshipNode);
+                if (radar.isHold(ring)) onHold.push(source);
+                else if (radar.isAssess(ring)) underAssess.push(source);
+                else if (ring === undefined) unknown.push(source);
+            }
+
+            report(onHold, names => `On hold in the tech radar: ${names}.`);
+            report(underAssess, names => `Under assessment in the tech radar: ${names}.`);
+            for (const source of unknown) {
+                const suggestion = suggestTechnology(rings, source.name);
+                const hint = suggestion ? ` Did you mean '${suggestion}'?` : '';
+                accept('warning', `Not found in the tech radar: '${source.name}'.${hint}`, {
+                    node: source.node,
+                    property: source.property
+                });
+            }
+        }
+    }
 
     /** Validates that a style description property is true or false */
     checkStyleDescription(prop: StyleDescriptionProperty, accept: ValidationAcceptor): void {

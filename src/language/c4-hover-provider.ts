@@ -43,9 +43,18 @@ export class C4HoverProvider extends AstNodeHoverProvider {
             const leaf = CstUtils.findDeclarationNodeAtOffset(root, offset);
             if (leaf && !leaf.hidden && leaf.offset + leaf.length > offset && leaf.text.trim() !== '') {
                 const targets = this.references.findDeclarations(leaf);
-                const content = targets.length > 0
-                    ? this.combine(targets)
-                    : this.nearestContent(leaf.astNode);
+                if (targets.length > 0) {
+                    // A declaration the cursor already sits in is fully visible, so
+                    // only references to other declarations get a card.
+                    const referenced = targets.filter(target => !isDeclarationAt(target, offset, document));
+                    const content = referenced.length > 0 ? this.combine(referenced) : undefined;
+                    return content ? { contents: { kind: 'markdown', value: content } } : undefined;
+                }
+                const owner = this.nearestNode(leaf.astNode);
+                if (owner && isDeclarationAt(owner, offset, document)) {
+                    return undefined;
+                }
+                const content = owner ? this.getAstNodeHoverContent(owner) : undefined;
                 if (content) {
                     return { contents: { kind: 'markdown', value: content } };
                 }
@@ -73,12 +82,11 @@ export class C4HoverProvider extends AstNodeHoverProvider {
         return contents.length > 0 ? contents.join('\n\n') : undefined;
     }
 
-    /** Content of the nearest enclosing node that has a card (view keys, relationships, groups). */
-    private nearestContent(leaf: AstNode | undefined): string | undefined {
+    /** Nearest enclosing node that has a hover card (element, view, relationship, group). */
+    private nearestNode(leaf: AstNode | undefined): AstNode | undefined {
         let node = leaf;
         while (node) {
-            const content = this.getAstNodeHoverContent(node);
-            if (content) return content;
+            if (this.getAstNodeHoverContent(node)) return node;
             node = node.$container;
         }
         return undefined;
@@ -174,6 +182,18 @@ function isElementLike(node: AstNode): boolean {
         || isCustomElement(node) || isDeploymentNode(node) || isInfrastructureNode(node)
         || isSoftwareSystemInstance(node) || isContainerInstance(node)
         || isGenericInstance(node) || isArchetypeInstance(node);
+}
+
+/**
+ * Whether the offset falls inside the declaration block of an element in the same
+ * document. Its description is already on screen there, so a hover card adds
+ * nothing. A declaration from another file is elsewhere on screen and keeps its
+ * card.
+ */
+function isDeclarationAt(node: AstNode, offset: number, document: LangiumDocument): boolean {
+    if (!isElementLike(node) || AstUtils.getDocument(node) !== document) return false;
+    const cst = node.$cstNode;
+    return !!cst && cst.offset <= offset && offset <= cst.offset + cst.length;
 }
 
 function propertyCount(node: any): number {

@@ -17,6 +17,7 @@
 import { workspace } from 'vscode';
 import { generateHmac } from './hmac';
 import type { C4LanguageClient } from './init';
+import { onContentUpdated } from './content-updated';
 import type { FitnessResult, FitnessResultsView } from './fitness-results-view';
 import { archopsConfigured } from '../shared/archops';
 
@@ -212,7 +213,7 @@ export function registerFitnessChecks(client: C4LanguageClient, view: FitnessRes
     // Set until the first JSON arrives; a save clears it as well, so a save that runs
     // before the first build does not make the build run the checks a second time.
     let firstFF = true;
-    client.onNotification('c4/contentUpdated', (params: { uri?: string }) => {
+    onContentUpdated((params) => {
         if (!firstFF || !params?.uri) {
             return;
         }

@@ -220,6 +220,80 @@ describe('include discovery', () => {
     });
 });
 
+describe('notifications for an included fragment', () => {
+    // The diagram preview is refreshed by a notification that always carries the
+    // ROOT workspace URI, so a fragment edit has to notify the root.
+    const ROOT_URI = URI.parse('file:///ws/view-root.dsl');
+    const MODEL_URI = URI.parse('file:///ws/view-model.dsl');
+    const VIEWS_URI = URI.parse('file:///ws/view-views.dsl');
+
+    const ROOT = `workspace {
+    model {
+        !include "view-model.dsl"
+    }
+    views {
+        !include "view-views.dsl"
+    }
+}
+`;
+    const MODEL = 'system = softwareSystem "System"\n';
+    // No explicit key: the generated key embeds the view's offset hash.
+    const views = (prefix: string) => `${prefix}systemContext system {
+    include *
+}
+`;
+
+    /** Builds the workspace and returns the notification target of its root. */
+    function project() {
+        const files = {
+            [ROOT_URI.toString()]: ROOT,
+            [MODEL_URI.toString()]: MODEL,
+            [VIEWS_URI.toString()]: views('')
+        };
+        const { services, root } = projectDocuments(files, ROOT_URI);
+        openDocuments(services, {
+            [ROOT_URI.toString()]: ROOT,
+            [MODEL_URI.toString()]: MODEL,
+            [VIEWS_URI.toString()]: views('')
+        });
+        const notified: Array<{ uri: string; views: Array<{ key: string }> }> = [];
+        const handler = services.generation.C4GeneratorHandler;
+        handler.onViewsUpdated = (uri, refs) => notified.push({ uri, views: refs });
+        return { services, root, handler, notified };
+    }
+
+    it('notifies the root when a model fragment changes', async () => {
+        const { services, root, notified } = project();
+        const builder = services.shared.workspace.DocumentBuilder;
+        await builder.build([root], { validation: true });
+
+        notified.length = 0;
+        const model = services.shared.workspace.LangiumDocuments.getDocument(MODEL_URI)!;
+        openDocuments(services, { [MODEL_URI.toString()]: 'system = softwareSystem "Renamed"\n' });
+        await builder.update([MODEL_URI], []);
+
+        expect(model).toBeDefined();
+        expect(notified.map(entry => entry.uri)).toContain(ROOT_URI.toString());
+    });
+
+    it('reports the view keys of a changed views fragment, not the cached ones', async () => {
+        const { services, root, handler, notified } = project();
+        const builder = services.shared.workspace.DocumentBuilder;
+        await builder.build([root], { validation: true });
+        const before = handler.getViewRefs(ROOT_URI.toString()).map(ref => ref.key);
+        expect(before).toHaveLength(1);
+
+        // A leading line shifts the view, so its offset hash - and with it the key - changes.
+        openDocuments(services, { [VIEWS_URI.toString()]: views('// shifted\n') });
+        await builder.update([VIEWS_URI], []);
+
+        const after = handler.getViewRefs(ROOT_URI.toString()).map(ref => ref.key);
+        expect(after).toHaveLength(1);
+        expect(after[0]).not.toBe(before[0]);
+        expect(notified.at(-1)?.views.map(ref => ref.key)).toEqual(after);
+    });
+});
+
 describe('reads during a build pass', () => {
     const ROOT = 'file:///ws/workspace.dsl';
     const SYSTEMS = 'file:///ws/systems.dsl';

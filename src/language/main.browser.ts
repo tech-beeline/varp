@@ -114,16 +114,31 @@ connection.onRequest('c4/getContentForUri', async (params: { uri: string }) => {
     // just changeView" from a fresh/different build (which needs a full rebuild).
     // A missing entry is regenerated on demand, matching the Node.js server.
     const content = await C4.generation.C4GeneratorHandler.ensureContentForUri(params.uri);
-    return content ? { json: content.json, generation: content.generation } : null;
+    return content
+        ? {
+            json: content.json,
+            generation: content.generation,
+            textMeasurements: C4.generation.C4GeneratorHandler.getTextMeasurements(params.uri),
+            rootUri: C4.generation.C4GeneratorHandler.getRootUri(params.uri)
+        }
+        : null;
 });
 
 // Returns the JSON limited to one view, so the preview renders a small payload
 // instead of the whole workspace. Null when the workspace or the view key is
-// unknown; the caller then keeps the current render.
+// unknown; the caller then keeps the current render. The view list and the root
+// URI travel with the payload so the save path resolves the displayed view key
+// without a second round-trip, exactly like the Node.js server.
 connection.onRequest('c4/getViewContent', async (params: { uri: string; viewKey: string }) => {
     const content = await C4.generation.C4GeneratorHandler.getViewContentForUri(params.uri, params.viewKey);
     return content
-        ? { json: content.json, generation: content.generation, textMeasurements: C4.generation.C4GeneratorHandler.getViewTextMeasurements(params.uri, params.viewKey) }
+        ? {
+            json: content.json,
+            generation: content.generation,
+            textMeasurements: C4.generation.C4GeneratorHandler.getViewTextMeasurements(params.uri, params.viewKey),
+            views: C4.generation.C4GeneratorHandler.getViewRefs(params.uri),
+            rootUri: C4.generation.C4GeneratorHandler.getRootUri(params.uri)
+        }
         : null;
 });
 

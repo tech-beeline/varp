@@ -633,14 +633,22 @@ export class DiagramPreview {
                 return;
             }
             buildInProgress = true;
-            if (message.json !== undefined) {
-                applyWorkspace(message);
-            } else {
-                // A rebuild of the already-built workspace (theme pass): reset the
-                // container and construct a fresh Diagram from the mutated workspace.
-                $('#diagram').empty();
-                structurizr.diagram = undefined;
-                buildDiagram(message, measure);
+            try {
+                if (message.json !== undefined) {
+                    applyWorkspace(message);
+                } else {
+                    // A rebuild of the already-built workspace (theme pass): reset the
+                    // container and construct a fresh Diagram from the mutated workspace.
+                    $('#diagram').empty();
+                    structurizr.diagram = undefined;
+                    buildDiagram(message, measure);
+                }
+            } catch (error) {
+                // A payload the renderer rejects must not wedge the queue: without
+                // this, buildInProgress stays true and every later update is queued
+                // behind a build that never reported itself as finished.
+                console.error('[C4 Preview] build failed:', error);
+                finishBuild();
             }
         }
 

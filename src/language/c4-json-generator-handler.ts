@@ -129,6 +129,9 @@ export class C4GeneratorHandler {
             // A view payload belongs to the AST it was built from; a document
             // update makes it stale for text-measurement relayouts.
             this.lastViewPayload.clear();
+            // A fragment edit does not bump the root's text version, so the view
+            // refs memo cannot notice it on its own.
+            this.services.generation.C4JsonGenerator.invalidateViewRefs();
         });
 
         // Regenerate JSON once documents are validated. The state is referenced by

@@ -23,6 +23,7 @@ import { PatternProvider } from "./patterns";
 import { registerFitnessChecks } from "./fitness-functions";
 import { FitnessResultsView } from "./fitness-results-view";
 import { ARCHOPS_CONFIGURED_CONTEXT, archopsConfigured } from "../shared/archops";
+import { dispatchContentUpdated, onContentUpdated, type ContentUpdatedParams } from "./content-updated";
 import { resolveFreshViewKey } from "./view-keys";
 import type { ViewRef } from "../shared/view-refs";
 
@@ -96,7 +97,14 @@ function registerAutoRefreshNotification(client: C4LanguageClient): void {
     }
     refreshNotificationRegistered = true;
 
-    client.onNotification('c4/contentUpdated', async (params: { uri: string; views?: ViewRef[] }) => {
+    // The connection keeps one handler per notification method, so this handler
+    // is the single dispatcher: every consumer (the preview refresh, the fitness
+    // checks) subscribes through onContentUpdated instead of registering its own.
+    client.onNotification('c4/contentUpdated', async (params: ContentUpdatedParams) => {
+        await dispatchContentUpdated(params);
+    });
+
+    onContentUpdated(async (params) => {
         const uri = params?.uri;
         const views = params?.views;
         if (!uri) {

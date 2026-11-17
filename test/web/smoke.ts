@@ -21,6 +21,7 @@ const REQUIRED_COMMANDS = ['varp.diagram-preview', 'varp.export-json'];
 const SYMBOLS_TIMEOUT_MS = 90_000;
 const VALIDATION_SETTLE_MS = 3_000;
 const RENDER_TIMEOUT_MS = 60_000;
+const AUTO_REFRESH_WAIT_MS = 5_000;
 const WINDOW_LINGER_MS = 10_000;
 
 function delay(ms: number): Promise<void> {
@@ -83,9 +84,29 @@ function assertDiagram(svg: string): void {
 }
 
 /**
+ * Exports the currently rendered diagram. The export only succeeds once the
+ * webview has built the workspace with the vendored renderer, so a returned
+ * markup proves rendering.
+ */
+async function exportSvg(): Promise<string> {
+    const capture = cancelSaveDialog();
+    try {
+        const svg = await withTimeout(
+            vscode.commands.executeCommand<string | undefined>('varp.export-svg'),
+            RENDER_TIMEOUT_MS,
+        );
+        if (svg) {
+            return svg;
+        }
+    } finally {
+        capture.dispose();
+    }
+    throw new Error(`the diagram did not render within ${RENDER_TIMEOUT_MS} ms`);
+}
+
+/**
  * Opens the preview through the code lens of the first view and exports the
- * rendered diagram. The export only succeeds once the webview has built the
- * workspace with the vendored renderer, so a returned markup proves rendering.
+ * rendered diagram.
  */
 async function renderDiagram(document: vscode.TextDocument): Promise<string> {
     const lenses = await vscode.commands.executeCommand<vscode.CodeLens[]>(
@@ -100,19 +121,34 @@ async function renderDiagram(document: vscode.TextDocument): Promise<string> {
     await vscode.commands.executeCommand(lens.command.command, ...args);
     console.log(`[web smoke] preview requested for view ${String(args[0])}`);
 
-    const capture = cancelSaveDialog();
-    try {
-        const svg = await withTimeout(
-            vscode.commands.executeCommand<string | undefined>('varp.export-svg'),
-            RENDER_TIMEOUT_MS,
-        );
-        if (svg) {
-            return svg;
-        }
-    } finally {
-        capture.dispose();
+    return await exportSvg();
+}
+
+/**
+ * Applies an in-memory edit (the document stays dirty) and waits for the preview
+ * to refresh: the push-based auto-refresh must re-render while typing, not only
+ * on save. Returns the SVG exported after the edit.
+ */
+async function renderAfterEdit(document: vscode.TextDocument, from: string, to: string): Promise<string> {
+    const text = document.getText();
+    const index = text.indexOf(from);
+    if (index < 0) {
+        throw new Error(`the fixture has no ${from}`);
     }
-    throw new Error(`the diagram did not render within ${RENDER_TIMEOUT_MS} ms`);
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(
+        document.uri,
+        new vscode.Range(document.positionAt(index), document.positionAt(index + from.length)),
+        to,
+    );
+    if (!(await vscode.workspace.applyEdit(edit))) {
+        throw new Error(`the edit of ${document.uri.toString()} was rejected`);
+    }
+    if (!document.isDirty) {
+        throw new Error('the edit did not make the document dirty');
+    }
+    await delay(AUTO_REFRESH_WAIT_MS);
+    return await exportSvg();
 }
 
 export async function run(): Promise<void> {
@@ -152,6 +188,14 @@ export async function run(): Promise<void> {
     const svg = await renderDiagram(document);
     assertDiagram(svg);
     console.log(`[web smoke] rendered a diagram: ${svg.length} characters of SVG`);
+
+    // The preview refreshes from the server's c4/contentUpdated push while the
+    // document is dirty, without waiting for a save.
+    const refreshed = await renderAfterEdit(document, '"User"', '"Operator"');
+    if (!refreshed.includes('Operator') || refreshed.includes('User')) {
+        throw new Error('the diagram did not refresh after an unsaved edit');
+    }
+    console.log('[web smoke] refreshed the diagram after an unsaved edit');
 
     // The window closes as soon as the run resolves, so linger to leave the
     // rendered diagram on screen for inspection.

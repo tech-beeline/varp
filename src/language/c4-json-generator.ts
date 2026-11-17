@@ -3640,6 +3640,15 @@ class JsonGenerator {
     }
 
     /**
+     * Drops the memoized view refs. Called when any document was updated: the
+     * cache key above only sees the root document, while the refs also depend on
+     * the !include fragments it pulls in.
+     */
+    public resetViewRefsCache(): void {
+        this.viewRefsCache = undefined;
+    }
+
+    /**
      * All views visible to a workspace: the extended workspaces' views first, then
      * the workspace's own, in declaration order.
      */
@@ -3671,6 +3680,9 @@ class JsonGenerator {
         const doc = AstUtils.getDocument(workspace);
         // The LSP TextDocument version increments on every content change, so it is
         // a stable, cheap invalidation key for the refs built from this document.
+        // A workspace spans several documents (!include fragments), and their
+        // edits do not bump the root's version - the handler drops this cache on
+        // every document update to cover them (see resetViewRefsCache).
         const version = doc?.textDocument.version ?? 0;
         if (this.viewRefsCache && this.viewRefsCache.doc === doc && this.viewRefsCache.version === version) {
             return this.viewRefsCache.refs;
@@ -9190,6 +9202,14 @@ export class C4JsonGenerator {
     /** Keys and titles of every view of the workspace, without generating the JSON. */
     public getViewRefs(workspace: Workspace): ViewRef[] {
         return this.viewRefGenerator.getViewRefs(workspace);
+    }
+
+    /**
+     * Drops the memoized view refs. The refs span every !include fragment, so the
+     * root document version alone cannot tell whether they are still current.
+     */
+    public invalidateViewRefs(): void {
+        this.viewRefGenerator.resetViewRefsCache();
     }
 
     /**

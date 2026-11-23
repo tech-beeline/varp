@@ -16,6 +16,15 @@
 
 import type { WebviewView, WebviewViewProvider } from 'vscode';
 
+/** One NFR requirement of the product, as far as the view needs it. */
+export interface NfrItem {
+    id?: number;
+    code?: string;
+    version?: number;
+    name?: string;
+    description?: string;
+}
+
 /** Result of one fitness check run, as far as the view needs it. */
 export interface FitnessResult {
     alias: string;
@@ -23,6 +32,8 @@ export interface FitnessResult {
     branch?: string;
     docId?: number;
     response: any;
+    /** Requirements the product must satisfy, when the lookup returned them. */
+    nfr?: NfrItem[];
 }
 
 /** Escapes text taken from the workspace or from the checks before it goes into HTML. */
@@ -101,6 +112,28 @@ function checkLabel(code: string, name: string): string {
 }
 
 /**
+ * The NFR list shown above the checks: the requirements describe what the product
+ * must satisfy, so the reader sees them before the verdicts. An empty or missing
+ * list (the lookup was skipped or failed) adds no section.
+ */
+function nfrSection(nfr: NfrItem[] | undefined): string {
+    const rows = (nfr ?? []).filter(item => item && (item.code || item.name));
+    if (rows.length === 0) return '';
+    const items = rows.map(item => {
+        const version = item.version !== undefined ? `<span class="badge">v${escapeHtml(item.version)}</span>` : '';
+        const name = item.name ? `<span class="name"> — ${escapeHtml(item.name)}</span>` : '';
+        const description = item.description ? `<p class="message">${escapeHtml(item.description)}</p>` : '';
+        return `<li>
+            ${item.code ? `<span class="code">${escapeHtml(item.code)}</span>` : ''}${name}${version}
+            ${description}
+        </li>`;
+    }).join('\n');
+    return collapsible('NFR', rows.length, `<ul>
+${items}
+    </ul>`);
+}
+
+/**
  * Renders the check results as a standalone HTML document. Without a result the view
  * explains that nothing has run yet; a workspace without the product alias is never
  * checked, so it stays in that state.
@@ -151,6 +184,7 @@ export function renderFitnessResults(result: FitnessResult | undefined): string 
         <span class="muted">${meta}</span>
         <span class="muted">${counts}</span>
     </header>
+    ${nfrSection(result.nfr)}
     ${section('Passed', 'passed', passed)}
     ${section('Violated', 'violated', violated)}
     ${section('Failed to run', 'failed', failed)}

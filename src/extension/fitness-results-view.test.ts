@@ -77,4 +77,34 @@ describe('fitness results rendering', () => {
         expect(html).toContain('&lt;img src=x onerror=&quot;alert(1)&quot;&gt;');
         expect(html).not.toContain('<img');
     });
+
+    it('shows the NFR list before the check results', () => {
+        const html = renderFitnessResults({
+            alias: 'alias',
+            nfr: [{ code: 'NFR-001', name: 'Availability', version: 2 }],
+            response: { results: { 'FF-001': { success: true, check_result: { is_check: true } } } }
+        });
+
+        expect(html).toContain('<span class="code">NFR-001</span><span class="name"> — Availability</span>');
+        expect(html).toContain('<span class="badge">v2</span>');
+        expect(html.indexOf('<summary>NFR')).toBeGreaterThan(-1);
+        expect(html.indexOf('<summary>NFR')).toBeLessThan(html.indexOf('<summary>Passed'));
+    });
+
+    it('hides an empty or missing NFR list', () => {
+        expect(renderFitnessResults(result({ results: {} }))).not.toContain('<summary>NFR');
+        expect(renderFitnessResults({ alias: 'alias', nfr: [], response: { results: {} } })).not.toContain('<summary>NFR');
+    });
+
+    it('escapes the NFR name and description', () => {
+        const html = renderFitnessResults({
+            alias: 'alias',
+            nfr: [{ code: 'NFR-002', name: '<b>Name</b>', description: '<script>alert(1)</script>' }],
+            response: { results: {} }
+        });
+
+        expect(html).toContain('&lt;b&gt;Name&lt;/b&gt;');
+        expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+        expect(html).not.toContain('<script>');
+    });
 });

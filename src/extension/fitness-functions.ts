@@ -18,11 +18,14 @@ import { workspace } from 'vscode';
 import { generateHmac } from './hmac';
 import type { C4LanguageClient } from './init';
 import { onContentUpdated } from './content-updated';
-import type { FitnessResult, FitnessResultsView } from './fitness-results-view';
+import type { FitnessResult, FitnessResultsView, NfrItem } from './fitness-results-view';
 import { archopsConfigured } from '../shared/archops';
 
 /** Path of the ff-manager method on the gateway. */
 const RUN_ALL_WORKSPACE_PATH = '/ff/api/v1/run-all-workspace';
+
+/** Path of the product NFR method on the gateway. */
+const PRODUCT_NFR_PATH = '/product/api/v1/nfr/product';
 
 /** Model property holding the product alias the checks run against. */
 const CMDB_PROPERTY = 'workspace_cmdb';
@@ -36,6 +39,9 @@ const BRANCH = 'main';
  */
 const REQUEST_TIMEOUT_MS = 300000;
 
+/** The NFR list is small and must not hold the results back longer than the checks may. */
+const NFR_TIMEOUT_MS = 30000;
+
 /** Product alias the checks run against, or undefined when the model has none. */
 export function fitnessAlias(json: any): string | undefined {
     const value = json?.model?.properties?.[CMDB_PROPERTY];
@@ -46,8 +52,15 @@ export function fitnessAlias(json: any): string | undefined {
     return alias.length > 0 ? alias : undefined;
 }
 
+/** Gateway address and product alias the requests of a workspace need. */
+interface FitnessTarget {
+    alias: string;
+    /** Gateway base URL without the trailing slash. */
+    apiUrl: string;
+}
+
 /** Whether the workspace is configured for the checks: an alias and both credentials. */
-function fitnessTarget(json: any): { path: string; url: string } | undefined {
+function fitnessTarget(json: any): FitnessTarget | undefined {
     const alias = fitnessAlias(json);
     if (!alias) {
         return undefined;
@@ -60,8 +73,7 @@ function fitnessTarget(json: any): { path: string; url: string } | undefined {
     if (!apiUrl) {
         return undefined;
     }
-    const query = `?app=${encodeURIComponent(alias)}&branch=${BRANCH}`;
-    return { path: RUN_ALL_WORKSPACE_PATH, url: `${apiUrl.replace(/\/+$/, '')}${RUN_ALL_WORKSPACE_PATH}${query}` };
+    return { alias, apiUrl: apiUrl.replace(/\/+$/, '') };
 }
 
 /** Counts the outcome of every started check by its verdict, not by technical success. */
@@ -95,10 +107,11 @@ export async function runFitnessChecks(json: any, signal?: AbortSignal): Promise
     }
     const body = JSON.stringify(json);
     const headers: Record<string, string> = {
-        ...generateHmac('POST', target.path, body, 'application/json'),
+        ...generateHmac('POST', RUN_ALL_WORKSPACE_PATH, body, 'application/json'),
         'Content-Type': 'application/json'
     };
-    const response = await fetch(target.url, {
+    const url = `${target.apiUrl}${RUN_ALL_WORKSPACE_PATH}?app=${encodeURIComponent(target.alias)}&branch=${BRANCH}`;
+    const response = await fetch(url, {
         method: 'POST',
         headers,
         body,
@@ -116,6 +129,31 @@ export async function runFitnessChecks(json: any, signal?: AbortSignal): Promise
         docId: typeof parsed?.docId === 'number' ? parsed.docId : undefined,
         response: parsed
     };
+}
+
+/**
+ * Reads the NFR requirements of the product the checks run against. The request
+ * goes out together with the checks and shares their signal, so a newer workspace
+ * stops both. A workspace without the alias or the credentials has nothing to ask
+ * for and returns undefined.
+ */
+export async function runProductNfr(json: any, signal?: AbortSignal): Promise<NfrItem[] | undefined> {
+    const target = fitnessTarget(json);
+    if (!target) {
+        return undefined;
+    }
+    const url = `${target.apiUrl}${PRODUCT_NFR_PATH}?alias=${encodeURIComponent(target.alias)}&branch=${BRANCH}`;
+    const response = await fetch(url, {
+        method: 'GET',
+        headers: generateHmac('GET', PRODUCT_NFR_PATH),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(NFR_TIMEOUT_MS)]) : AbortSignal.timeout(NFR_TIMEOUT_MS)
+    });
+    const text = await response.text();
+    if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${text.slice(0, 200)}`);
+    }
+    const parsed = JSON.parse(text);
+    return Array.isArray(parsed) ? parsed : [];
 }
 
 /** Append-only sink for the log lines of the checks: the extension's 'C4' output channel. */
@@ -166,13 +204,27 @@ export class FitnessChecks {
                 this.log.appendLine(`[C4 Fitness] ${uri}: skipped, the workspace JSON is not available`);
                 return;
             }
-            const result = await runFitnessChecks(json, controller.signal);
+            const [result, nfr] = await Promise.all([
+                runFitnessChecks(json, controller.signal),
+                runProductNfr(json, controller.signal).catch(error => {
+                    // The NFR list is an addition to the results: its failure is logged
+                    // and never hides what the checks found.
+                    if (!controller.signal.aborted) {
+                        this.log.appendLine(`[C4 Fitness] ${uri}: NFR lookup failed: ${error instanceof Error ? error.message : String(error)}`);
+                    }
+                    return undefined;
+                })
+            ]);
             if (controller.signal.aborted || sequence !== this.sequence) return;
             if (!result) {
                 this.log.appendLine(`[C4 Fitness] ${uri}: skipped, the model has no '${CMDB_PROPERTY}' property`);
                 return;
             }
             this.log.appendLine(`[C4 Fitness] ${uri}: ${summarize(result.response)}`);
+            if (nfr) {
+                this.log.appendLine(`[C4 Fitness] ${uri}: NFR ${nfr.length}`);
+                result.nfr = nfr;
+            }
             this.onResult(result);
         } catch (error) {
             if (controller.signal.aborted) return;

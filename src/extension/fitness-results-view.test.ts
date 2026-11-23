@@ -107,4 +107,62 @@ describe('fitness results rendering', () => {
         expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
         expect(html).not.toContain('<script>');
     });
+
+    it('lists the suggested patterns once with the requirements they cover', () => {
+        const html = renderFitnessResults({
+            alias: 'alias',
+            nfr: [
+                {
+                    code: 'NFR-001',
+                    patterns: [
+                        { id: 10, code: 'PATTERN-1', name: 'Load Balancer' },
+                        { id: 11, code: 'PATTERN-2', name: 'Replication' }
+                    ]
+                },
+                { code: 'NFR-002', patterns: [{ id: 11, code: 'PATTERN-2', name: 'Replication' }] }
+            ],
+            response: { results: { 'FF-001': { success: true, check_result: { is_check: true } } } }
+        });
+
+        expect(html).toContain('<summary>Suggested patterns <span class="count">2</span>');
+        expect(html.match(/PATTERN-2/g)).toHaveLength(1);
+        expect(html).toContain('NFR: NFR-001, NFR-002');
+        expect(html.indexOf('<summary>NFR')).toBeLessThan(html.indexOf('<summary>Suggested patterns'));
+        expect(html.indexOf('<summary>Suggested patterns')).toBeLessThan(html.indexOf('<summary>Passed'));
+    });
+
+    it('marks an anti-pattern', () => {
+        const html = renderFitnessResults({
+            alias: 'alias',
+            nfr: [{ code: 'NFR-003', patterns: [{ code: 'PATTERN-3', name: 'Shared database', isAntiPattern: true }] }],
+            response: { results: {} }
+        });
+
+        expect(html).toContain('<span class="badge">anti-pattern</span>');
+    });
+
+    it('hides the suggested patterns when no requirement has one', () => {
+        const html = renderFitnessResults({
+            alias: 'alias',
+            nfr: [{ code: 'NFR-004' }, { code: 'NFR-005', patterns: [] }],
+            response: { results: {} }
+        });
+
+        expect(html).not.toContain('Suggested patterns');
+    });
+
+    it('escapes the pattern name and description', () => {
+        const html = renderFitnessResults({
+            alias: 'alias',
+            nfr: [{
+                code: 'NFR-006',
+                patterns: [{ code: 'PATTERN-6', name: '<b>Name</b>', description: '<script>alert(1)</script>' }]
+            }],
+            response: { results: {} }
+        });
+
+        expect(html).toContain('&lt;b&gt;Name&lt;/b&gt;');
+        expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+        expect(html).not.toContain('<script>');
+    });
 });

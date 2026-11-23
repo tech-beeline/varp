@@ -16,6 +16,15 @@
 
 import type { WebviewView, WebviewViewProvider } from 'vscode';
 
+/** One architectural pattern a requirement is covered by. */
+export interface NfrPattern {
+    id?: number;
+    code?: string;
+    name?: string;
+    description?: string;
+    isAntiPattern?: boolean;
+}
+
 /** One NFR requirement of the product, as far as the view needs it. */
 export interface NfrItem {
     id?: number;
@@ -23,6 +32,8 @@ export interface NfrItem {
     version?: number;
     name?: string;
     description?: string;
+    /** Patterns that satisfy the requirement. */
+    patterns?: NfrPattern[];
 }
 
 /** Result of one fitness check run, as far as the view needs it. */
@@ -134,6 +145,42 @@ ${items}
 }
 
 /**
+ * The patterns that cover the requirements, shown next to the NFR list. A pattern can
+ * satisfy several requirements, so the section lists it once and names the requirements
+ * it covers. An empty list adds no section.
+ */
+function patternsSection(nfr: NfrItem[] | undefined): string {
+    const collected = new Map<string, { pattern: NfrPattern; codes: Set<string> }>();
+    for (const item of nfr ?? []) {
+        for (const pattern of item?.patterns ?? []) {
+            if (!pattern || (!pattern.code && !pattern.name)) continue;
+            const key = String(pattern.id ?? pattern.code ?? pattern.name);
+            const entry = collected.get(key) ?? { pattern, codes: new Set<string>() };
+            if (item.code) entry.codes.add(item.code);
+            collected.set(key, entry);
+        }
+    }
+    const rows = [...collected.values()];
+    if (rows.length === 0) return '';
+    const items = rows.map(({ pattern, codes }) => {
+        const name = pattern.name ? `<span class="name"> — ${escapeHtml(pattern.name)}</span>` : '';
+        const anti = pattern.isAntiPattern ? '<span class="badge">anti-pattern</span>' : '';
+        const description = pattern.description ? `<p class="message">${escapeHtml(pattern.description)}</p>` : '';
+        const covered = codes.size > 0
+            ? `<p class="message muted">NFR: ${[...codes].map(escapeHtml).join(', ')}</p>`
+            : '';
+        return `<li>
+            ${pattern.code ? `<span class="code">${escapeHtml(pattern.code)}</span>` : ''}${name}${anti}
+            ${description}
+            ${covered}
+        </li>`;
+    }).join('\n');
+    return collapsible('Suggested patterns', rows.length, `<ul>
+${items}
+    </ul>`);
+}
+
+/**
  * Renders the check results as a standalone HTML document. Without a result the view
  * explains that nothing has run yet; a workspace without the product alias is never
  * checked, so it stays in that state.
@@ -185,6 +232,7 @@ export function renderFitnessResults(result: FitnessResult | undefined): string 
         <span class="muted">${counts}</span>
     </header>
     ${nfrSection(result.nfr)}
+    ${patternsSection(result.nfr)}
     ${section('Passed', 'passed', passed)}
     ${section('Violated', 'violated', violated)}
     ${section('Failed to run', 'failed', failed)}

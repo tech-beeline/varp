@@ -4952,15 +4952,6 @@ class JsonGenerator {
         const scopeClusterId = !scopeElement || !scopeAsFrame
             ? undefined
             : isContainer(scopeElement) ? ensureContainerCluster(scopeElement) : ensureSystemCluster(scopeElement);
-        let scopeSystemId: string | undefined;
-        let scopeSystemClusterId: string | undefined;
-        if (scopeClusterId && isContainer(scopeElement)) {
-            const scopeSystem = this.resolveContainerParent(scopeElement);
-            if (scopeSystem) {
-                scopeSystemId = this.getId(scopeSystem);
-                scopeSystemClusterId = ensureSystemCluster(scopeSystem);
-            }
-        }
 
         // Creates a (possibly nested) group cluster under `parent` and returns its id.
         // The path is split on the workspace's group separator (`structurizr.groupSeparator`),
@@ -5038,21 +5029,17 @@ class JsonGenerator {
                 baseCluster = deployCluster[base];
             } else if (frameParent !== undefined && isContainer(frameParent)) {
                 baseCluster = ensureContainerCluster(frameParent);
-            }
-            // A standalone container that belongs to the scope's software system is
-            // written inside the enclosing system boundary (same-system
-            // containers go into the system boundary cluster).
-            if (baseCluster === undefined && scopeSystemClusterId !== undefined && isContainer(el)) {
-                const sys = this.resolveContainerParent(el);
-                if (sys && this.getId(sys) === scopeSystemId) {
-                    baseCluster = scopeSystemClusterId;
-                }
+            } else if (frameParent !== undefined && isSoftwareSystem(frameParent)) {
+                // The owning software system is drawn as a frame: lay the container out
+                // in its system cluster, so graphviz keeps the frames apart and the paper
+                // reserves them.
+                baseCluster = ensureSystemCluster(frameParent);
             }
             const group = this.extractGroup(el);
-            // Container/component views: external (non-scope) elements are written
-            // as plain nodes without group clusters - grouped elements inside a
-            // frame (the scope frame or their own container frame) keep them.
-            const framed = baseCluster === scopeClusterId || (frameParent !== undefined && isContainer(frameParent));
+            // Container/component views: external elements without a frame are written
+            // as plain nodes without group clusters - grouped elements inside any frame
+            // (the scope frame, their own system, or their own container) keep them.
+            const framed = baseCluster !== undefined;
             const inScope = scopeAsFrame ? framed : true;
             const gid = group && group.length > 0 && inScope ? ensureGroupCluster(group, baseCluster) : undefined;
             addChild(gid ?? baseCluster ?? 'root', id);
@@ -5379,9 +5366,12 @@ class JsonGenerator {
     /** Display name for the DOT node label (instances inherit their container/system name). */
     /** Finds the frame parent of a view element, if any. */
     private resolveFrameParent(el: any, scopeElement: NamedElement | undefined): NamedElement | undefined {
-        // Container view: containers live inside the software system frame.
-        if (isContainer(el) && scopeElement && isSoftwareSystem(scopeElement)) {
-            return scopeElement;
+        // Containers live inside the frame of the software system that owns them. On a
+        // container view that is not necessarily the scope system: a container of
+        // another system keeps its own boundary, because the renderer draws the
+        // boundary of every container's parent (addElementToBoundary).
+        if (isContainer(el)) {
+            return this.resolveContainerParent(el);
         }
         // Component view: components live inside the frame of the container they
         // belong to (not necessarily the view's scope container).
@@ -6270,6 +6260,31 @@ class JsonGenerator {
             return this.resolveDeploymentNodeParent(element);
         }
         return undefined;
+    }
+
+    /**
+     * Mirrors ModelView.checkParentAndChildrenHaveNotAlreadyBeenAdded: a view never shows
+     * an element together with its ancestor or descendant, because the parent already
+     * contains the child. Views that enforce the reference rule check it before every
+     * addition, so the element added first wins and a later conflict is dropped.
+     */
+    private canAddToView(element: RelationshipMember, elementsAtView: Set<RelationshipMember>): boolean {
+        for (let ancestor = this.parentOf(element); ancestor; ancestor = this.parentOf(ancestor)) {
+            if (elementsAtView.has(ancestor as RelationshipMember)) return false;
+        }
+        for (const visible of elementsAtView) {
+            for (let ancestor = this.parentOf(visible); ancestor; ancestor = this.parentOf(ancestor)) {
+                if (ancestor === element) return false;
+            }
+        }
+        return true;
+    }
+
+    /** Adds an element unless an ancestor or a descendant is already in the view. */
+    private addToView(element: RelationshipMember, elementsAtView: Set<RelationshipMember>): boolean {
+        if (!this.canAddToView(element, elementsAtView)) return false;
+        elementsAtView.add(element);
+        return true;
     }
 
     /**
@@ -7855,10 +7870,18 @@ class JsonGenerator {
      * 
      * On a Container diagram:
      * - The scope SoftwareSystem is rendered as a boundary (not a visible element)
-     * - All Containers belonging to the scope SoftwareSystem are shown
-     * - External SoftwareSystems, Persons, and CustomElements with relationships
-     *   to scope containers are shown
+     * - Containers of any SoftwareSystem may appear, including containers that belong
+     *   to other systems; the reference allows them in the view itself and relies on
+     *   the element hierarchy rule below to avoid duplicates
+     * - Persons and CustomElements may appear as well
+     * - `include *` adds the containers of the scope system plus their nearest
+     *   neighbours that are Persons, CustomElements, or SoftwareSystems; a container of
+     *   another system joins only when the view includes it explicitly
      * - Components are never displayed directly
+     * 
+     * An element is dropped when an ancestor or a descendant is already in the view
+     * (ModelView.checkParentAndChildrenHaveNotAlreadyBeenAdded), so the element added
+     * first wins: a container never appears next to its own system.
      * 
      * The function processes include/exclude operations in declaration order
      * (sorted by CST offset), building the final set of visible elements
@@ -7873,16 +7896,19 @@ class JsonGenerator {
         // collect all implied relationships for all elements in the model (shared, read-only)
         const relationshipsAllowed = this.allRelationshipsSet();
 
-        // scope guard: only Containers (belonging to scope), SoftwareSystems, Persons, and CustomElements
-        // the scope SoftwareSystem itself is excluded (it's rendered as a boundary cluster instead)
-        const isAllowed = (element: NamedElement | undefined) : element is (SoftwareSystem | Person | Container | CustomElement) => {
-            // Container must belong to the scope SoftwareSystem
-            if(isContainer(element)) return this.resolveContainerParent(element) === scopeSoftwareSystem;
-            // the scope SoftwareSystem is not a visible element (rendered as a boundary)
-            if(element === scopeSoftwareSystem) return false;
-            // other top-level elements (SoftwareSystem, Person, CustomElement) are allowed
-            return (isSoftwareSystem(element) || isPerson(element) || isCustomElement(element));
+        // Mirrors ContainerView.checkElementCanBeAdded: people, custom elements, other
+        // software systems, and containers of any software system can appear on the
+        // diagram. The scope software system is a boundary, never a box.
+        const canAppear = (element: NamedElement | undefined): element is RelationshipMember => {
+            if (isCustomElement(element) || isPerson(element) || isContainer(element)) return true;
+            if (isSoftwareSystem(element)) return element !== scopeSoftwareSystem;
+            return false;
         };
+
+        // `include *` mirrors ContainerView.addDefaultElements: the containers of the scope
+        // system plus their nearest neighbours of the three types the reference adds.
+        const isDefaultNeighbour = (element: NamedElement | undefined): element is RelationshipMember =>
+            isCustomElement(element) || isPerson(element) || isSoftwareSystem(element);
 
         // process include/exclude operations in declaration order
         const orderedOps = this.getIncludeExclude(view);        
@@ -7891,18 +7917,16 @@ class JsonGenerator {
             const isInclude = isIncludeProperty(prop);
 
             if (isInclude && this.selectsAllElements(prop)) {
-                // add all Containers belonging to the scope SoftwareSystem
+                // The reference adds each scope container and then its nearest neighbours of
+                // the three default types, one container after another, so an earlier add can
+                // block a later one (a child already in the view hides its parent).
                 for (const el of this.containersOfSystem(scopeSoftwareSystem)) {
-                    elementsAtView.add(el);
+                    this.addToView(el, elementsAtView);
+                    for (const r of relationshipsAllowed) {
+                        if (r.source === el && isDefaultNeighbour(r.target)) this.addToView(r.target, elementsAtView);
+                        if (r.target === el && isDefaultNeighbour(r.source)) this.addToView(r.source, elementsAtView);
+                    }
                 }
-
-                // add any external element that has a relationship with an already visible container
-                const include = new Set<RelationshipMember>();
-                for (const r of relationshipsAllowed) {
-                    if (elementsAtView.has(r.target) && isAllowed(r.source)) include.add(r.source);
-                    if (elementsAtView.has(r.source) && isAllowed(r.target)) include.add(r.target);
-                }
-                include.forEach(el => elementsAtView.add(el));
 
                 // add relationships between visible elements
                 relationshipsAllowed.forEach(r => {
@@ -7914,22 +7938,33 @@ class JsonGenerator {
             prop.expressions.forEach((expr: { expression: ViewExpression; }) => {
                 // `*` and `element==*` are applied by the include branch above.
                 if (this.isAllElementsExpression(expr.expression)) return;
-                const res = this.applyExpression(expr.expression, elementsAtView, relationshipsAllowed, isAllowed);
+                const res = this.applyExpression(expr.expression, elementsAtView, relationshipsAllowed, canAppear);
                 if (res) {
+                    // Add the matched elements one by one: an ancestor or a descendant already
+                    // in the view blocks the addition, so an explicit include and the wildcard
+                    // never put a container next to its own system.
+                    const accepted = new Set<RelationshipMember | Relationship>();
+                    res.forEach(item => {
+                        if (isRelationshipMember(item)) {
+                            if (!isInclude || this.addToView(item, elementsAtView)) accepted.add(item);
+                        } else if (isRelationship(item)) {
+                            accepted.add(item);
+                        }
+                    });
                     // update relationship visibility based on element changes
                     relationshipsAllowed.forEach(r => {
                         if (isInclude) {
-                            if (elementsAtView.has(r.source) && res.has(r.target)) relationshipsAtView.add(r.relationship);
-                            if (elementsAtView.has(r.target) && res.has(r.source)) relationshipsAtView.add(r.relationship);
-                            if (res.has(r.target) && res.has(r.source)) relationshipsAtView.add(r.relationship);
-                        } else if (res.has(r.source) || res.has(r.target)) relationshipsAtView.delete(r.relationship);
+                            if (elementsAtView.has(r.source) && accepted.has(r.target)) relationshipsAtView.add(r.relationship);
+                            if (elementsAtView.has(r.target) && accepted.has(r.source)) relationshipsAtView.add(r.relationship);
+                            if (accepted.has(r.target) && accepted.has(r.source)) relationshipsAtView.add(r.relationship);
+                        } else if (accepted.has(r.source) || accepted.has(r.target)) relationshipsAtView.delete(r.relationship);
                     });
                     // update element visibility
-                    res.forEach(e => {
-                        if (isRelationshipMember(e)) {
-                            isInclude ? elementsAtView.add(e) : elementsAtView.delete(e);
-                        } else if (isRelationship(e)) {
-                            this.applyRelationshipVisibility(e, isInclude, elementsAtView, relationshipsAtView);
+                    accepted.forEach(item => {
+                        if (isRelationshipMember(item)) {
+                            if (!isInclude) elementsAtView.delete(item);
+                        } else if (isRelationship(item)) {
+                            this.applyRelationshipVisibility(item, isInclude, elementsAtView, relationshipsAtView);
                         }
                     });
                 }

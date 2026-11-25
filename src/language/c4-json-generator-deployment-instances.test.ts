@@ -82,6 +82,47 @@ describe('deployment instances', () => {
     });
 });
 
+const instancesDirectiveDsl = `workspace {
+    model {
+        ss = softwareSystem "Software System" {
+            c = container "Container"
+        }
+        live = deploymentEnvironment "Live" {
+            repeated = deploymentNode "Repeated" {
+                instances 2
+                instances 4
+                instanceOf ss.c
+            }
+            single = deploymentNode "Single" {
+                instances 3
+                instanceOf ss.c
+            }
+        }
+    }
+}
+`;
+
+function deploymentNodesByName(json: any): Map<string, any> {
+    const nodes = new Map<string, any>();
+    const walk = (list: any[] | undefined) => {
+        for (const node of list ?? []) {
+            nodes.set(node.name, node);
+            walk(node.children);
+        }
+    };
+    walk(json.model.deploymentNodes);
+    return nodes;
+}
+
+describe('deployment node instance count', () => {
+    it('takes the count from the last instances directive in the node body', async () => {
+        const json = await generate(instancesDirectiveDsl);
+        const nodes = deploymentNodesByName(json);
+        expect(nodes.get('Repeated').instances).toBe('4');
+        expect(nodes.get('Single').instances).toBe('3');
+    });
+});
+
 const projectionDsl = `workspace {
     !identifiers hierarchical
     model {
@@ -317,5 +358,95 @@ describe('deployment groups', () => {
         // Different groups: the reference does not project across them
         expect(projected(uiOne, backendTwo)).toBe(false);
         expect(projected(uiTwo, backendOne)).toBe(false);
+    });
+});
+
+const containerToSystemDsl = `workspace {
+    model {
+        a = softwareSystem "A" {
+            a1 = container "A1"
+        }
+        b = softwareSystem "B" {
+            b1 = container "B1"
+            b2 = container "B2"
+        }
+        a1 -> b "Depends on"
+        live = deploymentEnvironment "Live" {
+            node = deploymentNode "Node" {
+                instanceOf a
+                instanceOf a1
+                instanceOf b
+                instanceOf b1
+                instanceOf b2
+            }
+        }
+    }
+}
+`;
+
+describe('container relationships to a software system', () => {
+    it('reaches the system instance only, not the container instances of that system', async () => {
+        const json = await generate(containerToSystemDsl);
+        const names = containerNames(json);
+        const containerInstances = collect(json.model, node => Array.isArray(node.containerInstances)).flatMap(node => node.containerInstances);
+        const softwareSystemInstances = collect(json.model, node => Array.isArray(node.softwareSystemInstances)).flatMap(node => node.softwareSystemInstances);
+        const systemNames = new Map(collect(json.model, node => Array.isArray(node.softwareSystems)).flatMap(node => node.softwareSystems).map((s: any) => [s.id, s.name]));
+
+        const a1 = containerInstances.find((ci: any) => names.get(ci.containerId) === 'A1');
+        const b1 = containerInstances.find((ci: any) => names.get(ci.containerId) === 'B1');
+        const b2 = containerInstances.find((ci: any) => names.get(ci.containerId) === 'B2');
+        const systemB = softwareSystemInstances.find((ssi: any) => systemNames.get(ssi.softwareSystemId) === 'B');
+
+        const fromA1 = allRelationships(json).filter(r => r.sourceId === a1.id);
+        expect(fromA1.some(r => r.destinationId === systemB.id)).toBe(true);
+        expect(fromA1.some(r => r.destinationId === b1.id)).toBe(false);
+        expect(fromA1.some(r => r.destinationId === b2.id)).toBe(false);
+    });
+});
+
+const deploymentViewDsl = `workspace {
+    model {
+        ss = softwareSystem "Software System" {
+            c = container "Container"
+        }
+        live = deploymentEnvironment "Live" {
+            empty = deploymentNode "Empty" {
+                nestedEmpty = deploymentNode "Nested Empty"
+            }
+            filled = deploymentNode "Filled" {
+                nestedFilled = deploymentNode "Nested Filled" {
+                    instanceOf c
+                }
+            }
+        }
+    }
+    views {
+        deployment ss "Live" "deployment_main" {
+            include *
+        }
+    }
+}
+`;
+
+describe('deployment view wildcard', () => {
+    it('keeps nodes with deployment content and their ancestors, drops empty nodes', async () => {
+        const json = await generate(deploymentViewDsl);
+        const namesById = new Map<string, string>();
+        const walk = (node: any) => {
+            if (!node || typeof node !== 'object') return;
+            if (Array.isArray(node)) return node.forEach(walk);
+            if (node.id) namesById.set(node.id, node.name);
+            for (const key of ['softwareSystems', 'people', 'customElements', 'deploymentNodes', 'containers', 'components', 'children', 'infrastructureNodes', 'containerInstances', 'softwareSystemInstances']) {
+                walk(node[key]);
+            }
+        };
+        walk(json.model);
+
+        const view = json.views.deploymentViews[0];
+        const names = (view.elements ?? []).map((element: any) => namesById.get(element.id));
+        expect(names).toContain('Filled');
+        expect(names).toContain('Nested Filled');
+        expect(names).not.toContain('Empty');
+        expect(names).not.toContain('Nested Empty');
     });
 });

@@ -891,7 +891,7 @@ class JsonGenerator {
                 ranges.push({ from: inheritFromOffset, to: rangeEnd, enabled: inheritedFlag });
             }
         } else if (ranges) {
-            // Without inheritance, use default flag (true) from the start
+            // Without inheritance, the model starts with implied relationships enabled
             const firstDirective = directiveOffsets[0];
             const rangeEnd = firstDirective ? firstDirective.offset : docEndOffset;
             if (rangeEnd > 0) {
@@ -944,7 +944,8 @@ class JsonGenerator {
     /**
      * Checks whether implied relationships should be generated for a node at the given CST offset.
      * Looks up the range containing the offset and returns its flag value.
-     * Returns true (generate) if no range is found (backward compatibility).
+     * Returns true (generate) if no range is found: a workspace enables implied
+     * relationships unless an `!impliedRelationships false` directive turns them off.
      */
     private isImpliedEnabledForOffset(docUri: string, cstOffset: number): boolean {
         const ranges = this.impliedRangesByDoc.get(docUri);
@@ -1232,6 +1233,21 @@ class JsonGenerator {
                 }
             }
         });
+        // A views block may also pull styles in with its own `!include` directive.
+        const viewsBlocks: any[] = isWorkspace(node)
+            ? node.viewsBlocks ?? []
+            : isC4Document(node)
+                ? node.viewsBlocks ?? []
+                : isViewsBlock(node) ? [node] : [];
+        for (const views of viewsBlocks) {
+            for (const includeDirective of views.includes ?? []) {
+                if (!includeDirective.file) continue;
+                const includedRoot = this.resolveIncludedRoot(node, includeDirective.file);
+                if (includedRoot) {
+                    this.collectStyles(includedRoot, visited);
+                }
+            }
+        }
     }
     
     /**
@@ -3443,7 +3459,10 @@ class JsonGenerator {
                     if (isSoftwareSystemInstance(el)) {
                         const elementEnv = this.getEnvironment(el);
                         for (const rel of allParentRels) {
-                            if (this.shouldGenerateImplied(rel.relationship)) {
+                            // The parent system's own relationships are replicated onto its
+                            // instances unconditionally; relationships implied up the hierarchy
+                            // follow the !impliedRelationships directive.
+                            if (rel.linked === undefined || this.shouldGenerateImplied(rel.relationship)) {
                                 if (rel.target === this.el(el.softwareSystem.ref) && elementEnv === softwareSystemInstanceEnv
                                     && this.hasCommonDeploymentGroup(softwareSystemInstance, el)) {
                                     this.addProjectedRelationship(softwareSystemInstanceRels, softwareSystemInstance, el, rel.relationship);
@@ -3453,7 +3472,7 @@ class JsonGenerator {
                     } else if (isContainerInstance(el)) {
                         const elementEnv = this.getEnvironment(el);
                         for (const rel of allParentRels) {
-                            if (this.shouldGenerateImplied(rel.relationship)) {
+                            if (rel.linked === undefined || this.shouldGenerateImplied(rel.relationship)) {
                                 if (rel.target === this.el(el.container.ref) && elementEnv === softwareSystemInstanceEnv
                                     && this.hasCommonDeploymentGroup(softwareSystemInstance, el)) {
                                     this.addProjectedRelationship(softwareSystemInstanceRels, softwareSystemInstance, el, rel.relationship);
@@ -3476,14 +3495,14 @@ class JsonGenerator {
      *   ContainerInstance → SoftwareSystemInstance (if the parent Container/Component has a relationship
      *     to a SoftwareSystem, and both have instances in the same environment)
      *   ContainerInstance → ContainerInstance (if the parent Container/Component has a relationship
-     *     to another Container or its parent SoftwareSystem, and both have instances in the same env)
+     *     to another Container, and both have instances in the same env)
      * 
      * The method collects all direct and implied relationships originating from:
      *   - The parent Container itself
      *   - All Components belonging to that Container
      * Then projects those relationships onto sibling instances in the same deployment environment.
      * Additionally, if a ContainerInstance's parent Container has a relationship to a SoftwareSystem,
-     * that is also projected onto sibling ContainerInstances.
+     * that is also projected onto sibling SoftwareSystemInstances.
      * 
      * Implied generation is controlled by !impliedRelationships flag (checked against the source relationship's offset).
      */
@@ -3516,7 +3535,10 @@ class JsonGenerator {
             for (const el of this.deploymentInstances()) {
                 if(isSoftwareSystemInstance(el)) {
                     for(const relContainer of allParentRels) {
-                        if(this.shouldGenerateImplied(relContainer.relationship)) {
+                        // The container's own relationships are replicated onto its instances
+                        // unconditionally; relationships implied up the hierarchy follow the
+                        // !impliedRelationships directive.
+                        if(relContainer.linked === undefined || this.shouldGenerateImplied(relContainer.relationship)) {
                             if(relContainer.target === this.el(el.softwareSystem.ref) && env === this.getEnvironment(el)
                                 && this.hasCommonDeploymentGroup(containerInstance, el)) {
                                 this.addProjectedRelationship(rels, containerInstance, el, relContainer.relationship);
@@ -3525,10 +3547,12 @@ class JsonGenerator {
                     }
                 } else if(isContainerInstance(el)) {
                     for(const relContainer of allParentRels) {
-                        if(this.shouldGenerateImplied(relContainer.relationship)) {
+                        if(relContainer.linked === undefined || this.shouldGenerateImplied(relContainer.relationship)) {
                             if(env === this.getEnvironment(el)) {
-                                const shouldProject = (relContainer.target === this.el(el.container.ref)) ||
-                                    (el.container.ref && this.resolveContainerParent(el.container.ref) === relContainer.target);
+                                // The parent container's relationship must target the element
+                                // this instance was created from; a relationship to a parent
+                                // system only reaches a software system instance.
+                                const shouldProject = relContainer.target === this.el(el.container.ref);
                                 if (shouldProject && this.hasCommonDeploymentGroup(containerInstance, el)) {
                                     this.addProjectedRelationship(rels, containerInstance, el, relContainer.relationship);
                                 }
@@ -4376,7 +4400,9 @@ class JsonGenerator {
             technology: this.technology(node),
             url: this.url(node),
             environment: this.getEnvironment(node),
-            instances: String(node.instances || "1"),
+            // A node body may repeat `instances`; the last directive wins and replaces
+            // the value from the header, matching the reference model field.
+            instances: String(this.substitute(node.instancesProps?.at(-1)?.value) ?? node.instances ?? "1"),
             deploymentGroups: this.deploymentGroupNames(node),
             // Find nested child deployment nodes (traversing through groups)
             children: this.onlyIfNotEmpty(this.collectNested(node, isDeploymentNode)?.filter(child => this.keepsElement(child)).map(child => {
@@ -8474,10 +8500,16 @@ class JsonGenerator {
             const isInclude = isIncludeProperty(prop);
 
             if (isInclude && this.selectsAllElements(prop)) {
-                // add all deployment elements matching the environment
+                // A deployment node appears on an `include *` view only when its subtree
+                // holds an instance or infrastructure node visible in the view; a node
+                // without deployment content stays out of the diagram.
+                const populated = this.populatedDeploymentNodes(softwareSystem);
                 for (const el of this.deploymentElements().elements) {
                     if (!this.isInAllowedDocuments(el, allowedDocuments)) continue;
-                    if(isDeploymentNode(el) || isInfrastructureNode(el)) {
+                    if(isDeploymentNode(el)) {
+                        if((!environment || environment === this.deploymentEnvironmentOf(el)) && populated.has(el)) elementsAtView.add(el);
+                    }
+                    if(isInfrastructureNode(el)) {
                         if(!environment || environment === this.deploymentEnvironmentOf(el)) elementsAtView.add(el);
                     }
                     if(isSoftwareSystemInstance(el)) {
@@ -8554,6 +8586,59 @@ class JsonGenerator {
         });
 
         this.filterDuplicateRelationships(relationshipsAtView);
+    }
+
+    /**
+     * Deployment nodes kept by an `include *` deployment view: a node appears when its
+     * subtree holds an instance or infrastructure node visible in the view, and all of
+     * its ancestors come along with it.
+     */
+    private populatedDeploymentNodes(softwareSystem?: SoftwareSystem): Set<NamedElement> {
+        const populated = new Set<NamedElement>();
+        const memo = new Map<DeploymentNode, boolean>();
+        const hasContent = (node: DeploymentNode): boolean => {
+            const cached = memo.get(node);
+            if (cached !== undefined) return cached;
+            let result = (this.collectNested(node, isInfrastructureNode) ?? []).length > 0;
+            if (!result) {
+                const instances = [
+                    ...(this.collectNested(node, isSoftwareSystemInstance) ?? []),
+                    ...(this.collectNested(node, isContainerInstance) ?? []),
+                ];
+                result = instances.some(instance => this.instanceShownInScope(instance, softwareSystem));
+            }
+            if (!result) {
+                result = (this.collectNested(node, isDeploymentNode) ?? []).some(hasContent);
+            }
+            memo.set(node, result);
+            return result;
+        };
+        for (const el of this.deploymentElements().elements) {
+            if (!isDeploymentNode(el) || !hasContent(el)) continue;
+            populated.add(el);
+            let parent = this.resolveDeploymentNodeParent(el);
+            while (parent) {
+                populated.add(parent);
+                parent = this.resolveDeploymentNodeParent(parent);
+            }
+        }
+        return populated;
+    }
+
+    /**
+     * Whether an instance is permitted on a deployment view scoped to the given system:
+     * a container instance must belong to that system, while a software system instance
+     * must not be the system in scope.
+     */
+    private instanceShownInScope(instance: NamedElement, softwareSystem?: SoftwareSystem): boolean {
+        if (isContainerInstance(instance)) {
+            if (!instance.container.ref) return false;
+            return !softwareSystem || this.resolveContainerParent(instance.container.ref) === softwareSystem;
+        }
+        if (isSoftwareSystemInstance(instance)) {
+            return !softwareSystem || this.el(instance.softwareSystem.ref) !== softwareSystem;
+        }
+        return false;
     }
 
     /**

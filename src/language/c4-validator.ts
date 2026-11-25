@@ -523,6 +523,19 @@ function hasDeclarations(doc: C4Document): boolean {
 }
 
 /**
+ * Declared targets an `!element` identifier may resolve to, collected once per
+ * workspace root: element ids and names, group ids, and whether the workspace pulls
+ * in other files through `!include` or `extends`.
+ */
+interface ElementExtensionScope {
+    elementKeys: Set<string>;
+    groupIds: Set<string>;
+    deploymentGroupIds: Set<string>;
+    hasIncludes: boolean;
+    hasExtends: boolean;
+}
+
+/**
  * Validates C4 DSL semantics: element uniqueness, include file consistency,
  * property constraints (colors, shapes, borders), view key uniqueness, etc.
  * Registered via registerValidationChecks() for all AST node types.
@@ -533,6 +546,8 @@ export class C4Validator {
     public techRadar?: TechRadar;
     /** Workspace-wide `structurizr.groupSeparator` lookup, evicted on any workspace update. */
     private groupSeparatorCache?: WorkspaceCache<string, boolean>;
+    /** `!element` target candidates per workspace root, evicted on any workspace update. */
+    private elementExtensionScopeCache?: WorkspaceCache<string, ElementExtensionScope>;
 
     /** Formats an error message for unexpected tokens or disallowed element types in a block */
     private formatIncludeError(blockType: string, item: any): string {
@@ -911,8 +926,9 @@ export class C4Validator {
         const scope = this.collectElementExtensionScope(node);
         // A declared element id or name is a valid target.
         if (scope.elementKeys.has(raw)) return;
-        // The target may live in an !include or extends parent that is not searched
-        // here, so stay silent rather than risk a false positive.
+        // An unresolved `!include` or `extends` target may declare the element in a
+        // file this walk did not reach, so stay silent rather than risk a false
+        // positive.
         if (scope.hasIncludes || scope.hasExtends) return;
 
         // Self-contained workspace: the generator would skip the extension, but the
@@ -927,38 +943,51 @@ export class C4Validator {
     }
 
     /**
-     * Collects, from the document containing an `!element` directive, the declared
-     * ids of the element / group / deployment-group nodes the identifier could
-     * resolve to, plus whether the workspace pulls in other files (!include /
-     * extends) that are not searched here.
+     * Collects the declared ids of the element / group / deployment-group nodes the
+     * identifier of an `!element` directive could resolve to, plus whether the
+     * workspace pulls in files through `!include` or `extends`.
+     *
+     * The directive may sit in an included fragment while the target is declared in
+     * the including workspace or in the workspace it extends, so the walk spans every
+     * loaded document that belongs to the same workspace root instead of only the
+     * document that carries the directive.
      */
-    private collectElementExtensionScope(ext: any): {
-        elementKeys: Set<string>; groupIds: Set<string>; deploymentGroupIds: Set<string>;
-        hasIncludes: boolean; hasExtends: boolean;
-    } {
-        const elementKeys = new Set<string>();
-        const groupIds = new Set<string>();
-        const deploymentGroupIds = new Set<string>();
-        let hasIncludes = false;
-        let hasExtends = false;
-        const root = AstUtils.getDocument(ext)?.parseResult.value;
-        if (!root) return { elementKeys, groupIds, deploymentGroupIds, hasIncludes, hasExtends };
-        for (const node of AstUtils.streamAllContents(root)) {
-            if (isGroup(node) && node.id) {
-                groupIds.add(String(node.id));
-            } else if (isDeploymentGroup(node) && node.id) {
-                deploymentGroupIds.add(String(node.id));
-            } else if (this.isElementExtensionElement(node)) {
-                const el = node as any;
-                if (el.id) elementKeys.add(String(el.id));
-                const name = C4Utils.stripQuotes(String(el.name ?? ''));
-                if (name) elementKeys.add(name);
+    private collectElementExtensionScope(ext: any): ElementExtensionScope {
+        const empty: ElementExtensionScope = {
+            elementKeys: new Set(), groupIds: new Set(), deploymentGroupIds: new Set(), hasIncludes: false, hasExtends: false
+        };
+        const document = AstUtils.getDocument(ext);
+        if (!document) return empty;
+
+        const rootUri = includeResolver.getRootWorkspaceUri(this.sharedServices, document.uri.toString());
+        this.elementExtensionScopeCache ??= new WorkspaceCache<string, ElementExtensionScope>(this.sharedServices);
+        return this.elementExtensionScopeCache.get(rootUri, () => {
+            const scope: ElementExtensionScope = {
+                elementKeys: new Set(), groupIds: new Set(), deploymentGroupIds: new Set(), hasIncludes: false, hasExtends: false
+            };
+            const documents = this.sharedServices.workspace.LangiumDocuments.all.toArray();
+            for (const candidate of documents) {
+                if (includeResolver.getRootWorkspaceUri(this.sharedServices, candidate.uri.toString()) !== rootUri) continue;
+                const root = candidate.parseResult.value;
+                if (!root) continue;
+                for (const node of AstUtils.streamAllContents(root)) {
+                    if (isGroup(node) && node.id) {
+                        scope.groupIds.add(String(node.id));
+                    } else if (isDeploymentGroup(node) && node.id) {
+                        scope.deploymentGroupIds.add(String(node.id));
+                    } else if (this.isElementExtensionElement(node)) {
+                        const el = node as any;
+                        if (el.id) scope.elementKeys.add(String(el.id));
+                        const name = C4Utils.stripQuotes(String(el.name ?? ''));
+                        if (name) scope.elementKeys.add(name);
+                    }
+                    const record = node as any;
+                    if (Array.isArray(record.includes) && record.includes.length > 0) scope.hasIncludes = true;
+                    if (record.extendsUri) scope.hasExtends = true;
+                }
             }
-            const record = node as any;
-            if (Array.isArray(record.includes) && record.includes.length > 0) hasIncludes = true;
-            if (record.extendsUri) hasExtends = true;
-        }
-        return { elementKeys, groupIds, deploymentGroupIds, hasIncludes, hasExtends };
+            return scope;
+        });
     }
 
     /** True for the model-element node types an `!element` directive may target. */

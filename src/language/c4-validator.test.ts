@@ -1251,6 +1251,64 @@ workspace {
             'An element identified by "ext1" could not be found'
         );
     });
+
+    it('form 2: finds a target declared in the workspace the fragment extends', async () => {
+        const docs = await buildProject({
+            'base.dsl': `workspace {
+    !identifiers hierarchical
+    model {
+        EXT = softwareSystem "Extended"
+    }
+}
+`,
+            'workspace.dsl': `workspace extends base.dsl {
+    !identifiers hierarchical
+    model {
+        !include "fragment.dsl"
+    }
+}
+`,
+            'fragment.dsl': `!element EXT {
+    tags "X"
+}
+`
+        });
+
+        expect(messages(docs.get('fragment.dsl')!, ERROR_SEVERITY)).toHaveLength(0);
+    });
+
+    it('form 2: finds a target declared in another file of the same workspace', async () => {
+        const docs = await buildProject({
+            'workspace.dsl': `workspace {
+    model {
+        !include "model.dsl"
+        !include "fragment.dsl"
+    }
+}
+`,
+            'model.dsl': `a = softwareSystem "A" {
+    b = container "B"
+}
+`,
+            'fragment.dsl': `!element b {
+    tags "X"
+}
+`
+        });
+
+        expect(messages(docs.get('fragment.dsl')!, ERROR_SEVERITY)).toHaveLength(0);
+    });
+
+    it('form 2: rejects an unknown target in a standalone fragment', async () => {
+        const doc = await build(`!element zzz {
+    tags "X"
+}
+`);
+
+        expect(messages(doc, ERROR_SEVERITY)).toContain(
+            'An element identified by "zzz" could not be found'
+        );
+    });
 });
 
 describe('related information of duplicates', () => {

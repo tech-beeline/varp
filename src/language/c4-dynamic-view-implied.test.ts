@@ -75,8 +75,8 @@ describe('dynamic view steps over implied relationships', () => {
 
     it('keeps every step of a sequence, not only the declared ones', async () => {
         const { views } = await dynamicViews(WORKSPACE(`            s.a -> s.b "first"
-            s.a.a1 -> s.b.b1 "second"
-            s.b -> s.a "third"`));
+            s.b -> s.a "second"
+            s.a -> s.b "third"`));
 
         expect(views[0].relationships.map((rel: any) => rel.order)).toEqual(['1', '2', '3']);
         expect(views[0].relationships.map((rel: any) => rel.description))

@@ -17,7 +17,7 @@
 import { AstNode, AstUtils, GrammarUtils, isAstNode, WorkspaceCache, type ValidationAcceptor, type ValidationChecks } from 'langium';
 import { URI } from 'vscode-uri';
 import { Range, type DiagnosticRelatedInformation } from 'vscode-languageserver';
-import { StyleDescriptionProperty, InstancesProperty, isArchetypeDefinition, isArchetypeInstance, isComponent, isComponentView, isContainer, isContainerInstance, isContainerView, isCustomElement, isCustomView, isDeploymentGroup, isGenericInstance, isDeploymentNode, isDeploymentView, isDynamicView, isFilteredView, isImageView, isInfrastructureNode, isNamedElement, isPerson, isRelationship, isSoftwareSystem, isGroup, isSoftwareSystemInstance, isSystemContextView, isSystemLandscapeView, NamedElement, ViewsBlock, type C4AstType, type C4Document, type Workspace, PropertyItem, isDeploymentEnvironment, Include, SoftwareSystem, IconProperty, ThemeProperty, DocsDirective, AdrsDirective, PositionProperty, OpacityProperty, ThicknessProperty, FontSizeProperty, WidthProperty, HeightProperty, StrokeWidthProperty, AutoLayoutProperty, TerminologyBlock, HealthCheck, DeploymentNode, Group, isPropertiesBlock, isModelBlock, ModelBlock, isPropertyItem, IconPositionProperty, isImplicitRelationship, isImpliedRelationshipsProperty, type StringLiteralExpression, isElementEqExpression, isElementNotEqExpression, isBinaryExpression, isSingleElementExpression, isStringLiteralExpression, isExcludeProperty, type ExcludeProperty, type ViewExpression } from '../generated/ast';
+import { StyleDescriptionProperty, InstancesProperty, isArchetypeDefinition, isArchetypeInstance, isComponent, isComponentView, isContainer, isContainerInstance, isContainerView, isCustomElement, isCustomView, isDeploymentGroup, isGenericInstance, isDeploymentNode, isDeploymentView, isDynamicView, isDynamicStep, isParallelStepBlock, isElementExtension, isFilteredView, isImageView, isInfrastructureNode, isNamedElement, isPerson, isRelationship, isSoftwareSystem, isGroup, isSoftwareSystemInstance, isSystemContextView, isSystemLandscapeView, NamedElement, ViewsBlock, type C4AstType, type C4Document, type Workspace, PropertyItem, isDeploymentEnvironment, Include, SoftwareSystem, IconProperty, ThemeProperty, DocsDirective, AdrsDirective, PositionProperty, OpacityProperty, ThicknessProperty, FontSizeProperty, WidthProperty, HeightProperty, StrokeWidthProperty, AutoLayoutProperty, TerminologyBlock, HealthCheck, DeploymentNode, Group, isPropertiesBlock, isModelBlock, ModelBlock, isPropertyItem, IconPositionProperty, isImplicitRelationship, isImpliedRelationshipsProperty, type StringLiteralExpression, isElementEqExpression, isElementNotEqExpression, isBinaryExpression, isSingleElementExpression, isStringLiteralExpression, isExcludeProperty, type ExcludeProperty, type ViewExpression } from '../generated/ast';
 import type { C4Services } from './c4-module';
 import { getBlockTokens, isTypeAllowedInBlock } from './c4-tokens';
 import * as includeResolver from './c4-include-resolver';
@@ -343,7 +343,8 @@ export function registerValidationChecks(services: C4Services) {
             (node, accept) => validator.checkIncludeElements(node, accept, 'ParallelStepBlock')
         ],
         DynamicStep: [
-            (node, accept) => validator.checkIncludeElements(node, accept, 'DynamicStep')
+            (node, accept) => validator.checkIncludeElements(node, accept, 'DynamicStep'),
+            (node, accept) => validator.checkDynamicStepParticipants(node, accept)
         ],
         AnimationProperty: [
             (node, accept) => validator.checkIncludeElements(node, accept, 'AnimationProperty')
@@ -1161,6 +1162,172 @@ export class C4Validator {
         this.checkViewScopeReference(node.element, node, 'element',
             'software system or container', 'software system or container',
             element => isSoftwareSystem(element) || isContainer(element) || isArchetypeInstance(element), accept);
+    }
+
+    /**
+     * Validates the participants of a dynamic view step the way DynamicView
+     * checkElementCanBeAdded does: the view's scope element and its parent system are
+     * boundaries, components are not permitted in a system-scoped dynamic view, a view
+     * without a scope accepts only people and software systems, and a participant never
+     * joins its own parent or child.
+     */
+    checkDynamicStepParticipants(node: any, accept: ValidationAcceptor): void {
+        const view = this.enclosingDynamicView(node);
+        if (!view) return;
+        // An unresolved scope reference is already reported by the linker; the
+        // participant rules cannot be evaluated without it.
+        if (view.element && !view.element.ref) return;
+        const scope = view.element?.ref as NamedElement | undefined;
+
+        // The reference checks each step against the elements added by the steps
+        // before it, so replay them in source order first. A step is atomic there: a
+        // rejected endpoint aborts the whole step, so none of its endpoints joins the
+        // view and later steps are checked against the same state as in the reference.
+        const inView = new Set<AstNode>();
+        for (const step of this.dynamicSteps(view)) {
+            if (step === node) break;
+            const endpoints = this.dynamicStepEndpoints(step);
+            const accepted = endpoints.every(({ element }) => this.dynamicStepParticipantAllowed(element, scope, inView));
+            if (accepted) for (const { element } of endpoints) inView.add(element);
+        }
+
+        // The reference aborts at the first rejected endpoint; report every one so the
+        // whole step can be fixed in one pass.
+        const checked = new Set<AstNode>();
+        for (const { element, property } of this.dynamicStepEndpoints(node)) {
+            if (checked.has(element)) continue;
+            checked.add(element);
+            this.dynamicStepParticipantAllowed(element, scope, inView, (message) =>
+                accept('error', message, { node, property }));
+        }
+    }
+
+    /**
+     * Mirrors DynamicView.checkElementCanBeAdded. Returns whether the element can join
+     * the view, and reports the reference message when it cannot.
+     */
+    private dynamicStepParticipantAllowed(
+        element: NamedElement,
+        scope: NamedElement | undefined,
+        inView: Set<AstNode>,
+        report?: (message: string) => void
+    ): boolean {
+        const name = C4Utils.stripQuotes(String((element as any).name ?? ''));
+        const reject = (message: string): boolean => {
+            report?.(message);
+            return false;
+        };
+
+        if (isCustomElement(element) || isPerson(element)) return true;
+        if (!isSoftwareSystem(element) && !isContainer(element) && !isComponent(element)) {
+            return reject('Only people, software systems, containers and components can be added to dynamic views.');
+        }
+
+        if (scope === undefined) {
+            return isSoftwareSystem(element) ? true
+                : reject('Only people and software systems can be added to this dynamic view.');
+        }
+
+        if (isSoftwareSystem(scope)) {
+            if (element === scope) return reject(`${name} is already the scope of this view and cannot be added to it.`);
+            if (isComponent(element)) return reject("Components can't be added to a dynamic view when the scope is a software system.");
+        } else if (isContainer(scope)) {
+            if (element === scope || element === this.modelAncestor(scope, isSoftwareSystem)) {
+                return reject(`${name} is already the scope of this view and cannot be added to it.`);
+            }
+        } else {
+            // The reference restricts the scope types above only.
+            return true;
+        }
+
+        // Mirrors ModelView.checkParentAndChildrenHaveNotAlreadyBeenAdded.
+        for (let ancestor = this.modelParent(element); ancestor; ancestor = this.modelParent(ancestor)) {
+            if (inView.has(ancestor)) return reject(`A parent of ${name} is already in this view.`);
+        }
+        for (const visible of inView) {
+            for (let ancestor = this.modelParent(visible); ancestor; ancestor = this.modelParent(ancestor)) {
+                if (ancestor === element) return reject(`A child of ${name} is already in this view.`);
+            }
+        }
+        return true;
+    }
+
+    /** The enclosing dynamic view of a step, walking out of parallel step blocks. */
+    private enclosingDynamicView(node: AstNode): any {
+        for (let current: AstNode | undefined = node.$container; current; current = current.$container) {
+            if (isDynamicView(current)) return current;
+        }
+        return undefined;
+    }
+
+    /** The steps of a dynamic view in source order, including those in parallel blocks. */
+    private dynamicSteps(view: any): any[] {
+        const steps: any[] = [];
+        const visit = (members: any[]) => {
+            for (const member of members ?? []) {
+                if (isDynamicStep(member)) steps.push(member);
+                else if (isParallelStepBlock(member)) visit(member.members);
+            }
+        };
+        visit(view.members);
+        return steps;
+    }
+
+    /**
+     * The model elements a dynamic step adds: its two endpoints, or the endpoints of the
+     * relationship it names. `property` is the CST property a diagnostic anchors to.
+     */
+    private dynamicStepEndpoints(step: any): Array<{ element: NamedElement; property: string }> {
+        const from = step.from?.ref;
+        const target = step.target?.ref;
+        if (isRelationship(from) && !target) {
+            const endpoints: Array<{ element: NamedElement; property: string }> = [];
+            const source = from.source?.ref;
+            const destination = from.target?.ref;
+            if (isNamedElement(source)) endpoints.push({ element: source, property: 'from' });
+            if (isNamedElement(destination)) endpoints.push({ element: destination, property: 'from' });
+            return endpoints;
+        }
+        const endpoints: Array<{ element: NamedElement; property: string }> = [];
+        if (isNamedElement(from)) endpoints.push({ element: from, property: 'from' });
+        if (isNamedElement(target)) endpoints.push({ element: target, property: 'target' });
+        return endpoints;
+    }
+
+    /** The model parent of an element: a component's container, a container's software system. */
+    private modelParent(element: AstNode): AstNode | undefined {
+        if (isComponent(element)) return this.modelAncestor(element, isContainer);
+        if (isContainer(element)) return this.modelAncestor(element, isSoftwareSystem);
+        return undefined;
+    }
+
+    /**
+     * Closest ancestor of the requested kind, climbing the AST `$container` chain and
+     * continuing through the !include that pulls a document in, so an element declared
+     * in an included fragment finds the parent declared in the including file and the
+     * reverse. An element contributed by `!element` belongs to the extended element, so
+     * the extension target is checked as well.
+     */
+    private modelAncestor<T extends AstNode>(element: AstNode, isKind: (node: any) => node is T, visited = new Set<AstNode>()): T | undefined {
+        let current: AstNode | undefined = element.$container;
+        while (current) {
+            if (isElementExtension(current)) {
+                const target = current.target?.ref;
+                if (target && isKind(target)) return target;
+            }
+            if (isKind(current)) return current;
+            if (current.$container) {
+                current = current.$container;
+                continue;
+            }
+            const docUri = AstUtils.getDocument(current)?.uri.toString();
+            if (!docUri || visited.has(current)) return undefined;
+            visited.add(current);
+            const include = this.findIncludeForDoc(docUri);
+            if (!include) return undefined;
+            current = include.$container;
+        }
+        return undefined;
     }
 
     /** Validates the element an image view is scoped to. */

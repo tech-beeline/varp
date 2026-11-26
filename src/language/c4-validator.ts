@@ -21,7 +21,7 @@ import { StyleDescriptionProperty, InstancesProperty, isArchetypeDefinition, isA
 import type { C4Services } from './c4-module';
 import { getBlockTokens, isTypeAllowedInBlock } from './c4-tokens';
 import * as includeResolver from './c4-include-resolver';
-import { C4Utils, declaredIdentifier } from './c4-utils';
+import { C4Utils, archetypeInstanceType, declaredIdentifier } from './c4-utils';
 import type { ViewKeyProvider } from './c4-viewkey-provider';
 import { parseQuotedFilterText } from './c4-quoted-filter';
 import { canonicalElementName, findDuplicateRelationships, type DeclaredRelationship } from './c4-implied-relationships';
@@ -1247,20 +1247,20 @@ export class C4Validator {
             return false;
         };
 
-        if (isCustomElement(element) || isPerson(element)) return true;
-        if (!isSoftwareSystem(element) && !isContainer(element) && !isComponent(element)) {
+        if (this.isCustomElementLike(element) || this.isPersonLike(element)) return true;
+        if (!this.isSoftwareSystemLike(element) && !this.isContainerLike(element) && !this.isComponentLike(element)) {
             return reject('Only people, software systems, containers and components can be added to dynamic views.');
         }
 
         if (scope === undefined) {
-            return isSoftwareSystem(element) ? true
+            return this.isSoftwareSystemLike(element) ? true
                 : reject('Only people and software systems can be added to this dynamic view.');
         }
 
-        if (isSoftwareSystem(scope)) {
+        if (this.isSoftwareSystemLike(scope)) {
             if (element === scope) return reject(`${name} is already the scope of this view and cannot be added to it.`);
-            if (isComponent(element)) return reject("Components can't be added to a dynamic view when the scope is a software system.");
-        } else if (isContainer(scope)) {
+            if (this.isComponentLike(element)) return reject("Components can't be added to a dynamic view when the scope is a software system.");
+        } else if (this.isContainerLike(scope)) {
             if (element === scope || element === this.modelAncestor(scope, isSoftwareSystem)) {
                 return reject(`${name} is already the scope of this view and cannot be added to it.`);
             }
@@ -1325,9 +1325,37 @@ export class C4Validator {
 
     /** The model parent of an element: a component's container, a container's software system. */
     private modelParent(element: AstNode): AstNode | undefined {
-        if (isComponent(element)) return this.modelAncestor(element, isContainer);
-        if (isContainer(element)) return this.modelAncestor(element, isSoftwareSystem);
+        if (this.isComponentLike(element)) return this.modelAncestor(element, node => this.isContainerLike(node));
+        if (this.isContainerLike(element)) return this.modelAncestor(element, node => this.isSoftwareSystemLike(node));
         return undefined;
+    }
+
+    /**
+     * Element kinds below take archetype instances into account: an instance declares no
+     * container/component keyword itself, it materialises the type of its archetype.
+     */
+    private isArchetypeOf(element: AstNode | undefined, type: string): boolean {
+        return !!element && isArchetypeInstance(element) && archetypeInstanceType(element) === type;
+    }
+
+    private isContainerLike(element: AstNode | undefined): boolean {
+        return isContainer(element) || this.isArchetypeOf(element, 'Container');
+    }
+
+    private isComponentLike(element: AstNode | undefined): boolean {
+        return isComponent(element) || this.isArchetypeOf(element, 'Component');
+    }
+
+    private isSoftwareSystemLike(element: AstNode | undefined): boolean {
+        return isSoftwareSystem(element) || this.isArchetypeOf(element, 'SoftwareSystem');
+    }
+
+    private isPersonLike(element: AstNode | undefined): boolean {
+        return isPerson(element) || this.isArchetypeOf(element, 'Person');
+    }
+
+    private isCustomElementLike(element: AstNode | undefined): boolean {
+        return isCustomElement(element) || this.isArchetypeOf(element, 'CustomElement');
     }
 
     /**
@@ -1337,7 +1365,7 @@ export class C4Validator {
      * reverse. An element contributed by `!element` belongs to the extended element, so
      * the extension target is checked as well.
      */
-    private modelAncestor<T extends AstNode>(element: AstNode, isKind: (node: any) => node is T, visited = new Set<AstNode>()): T | undefined {
+    private modelAncestor(element: AstNode, isKind: (node: any) => boolean, visited = new Set<AstNode>()): AstNode | undefined {
         let current: AstNode | undefined = element.$container;
         while (current) {
             if (isElementExtension(current)) {

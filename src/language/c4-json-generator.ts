@@ -85,6 +85,7 @@ import {
 import { C4Services } from './c4-module';
 import type { ViewRef } from '../shared/view-refs';
 import * as includeResolver from './c4-include-resolver';
+import { base64EncodeBytes } from './c4-base64';
 import { SHAPE_NORMALIZE, BORDER_NORMALIZE, ROUTING_NORMALIZE, ICON_POSITION_NORMALIZE } from './c4-validator';
 import { DEFAULT_THEME, DEFAULT_THEME_URL, isDefaultThemeName, isDefaultThemeUrl } from './c4-default-theme';
 
@@ -108,8 +109,129 @@ function compareStylesByTag(a: any, b: any): number {
     return compareCodeUnits(`${aScheme}/${a?.tag ?? ''}`, `${bScheme}/${b?.tag ?? ''}`);
 }
 
+/**
+ * Merges style lists into one entry per tag and colour scheme, in first-appearance
+ * order. Later values replace earlier ones; empty values do not clear a set field.
+ */
+function mergeStyles(base: any[], overrides: any[]): any[] {
+    const merged = new Map<string, any>();
+    const order: string[] = [];
+    const apply = (style: any) => {
+        if (!style || typeof style.tag !== 'string') return;
+        const key = `${style.tag}\u0000${style.colorScheme ?? ''}`;
+        let target = merged.get(key);
+        if (!target) {
+            target = {};
+            merged.set(key, target);
+            order.push(key);
+        }
+        for (const [field, value] of Object.entries(style)) {
+            if (value === undefined || value === null || value === '') continue;
+            target[field] = value;
+        }
+    };
+    base.forEach(apply);
+    overrides.forEach(apply);
+    return order.map(key => merged.get(key));
+}
+
+/** Lower-cases a hex colour and keeps any other colour value as-is. */
+function themeColor(value: unknown): string | undefined {
+    if (typeof value !== 'string' || value === '') return undefined;
+    return /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value) ? value.toLowerCase() : value;
+}
+
+/** Reads a numeric style value, optionally clamped to an inclusive range. */
+function themeNumber(value: unknown, min?: number, max?: number): number | undefined {
+    const parsed = typeof value === 'number' ? value : Number.parseInt(String(value ?? ''), 10);
+    if (!Number.isFinite(parsed)) return undefined;
+    const number = Math.trunc(parsed);
+    return Math.min(max ?? number, Math.max(min ?? number, number));
+}
+
+/** Reads a boolean style value; theme files carry it as a JSON boolean. */
+function themeBoolean(value: unknown): boolean | undefined {
+    if (typeof value === 'boolean') return value;
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+    return undefined;
+}
+
+/** Reads a user-properties object with string values. */
+function themeProperties(value: unknown): Record<string, string> | undefined {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+    const result: Record<string, string> = {};
+    for (const [name, raw] of Object.entries(value as Record<string, unknown>)) {
+        if (typeof raw === 'string' && raw !== '') result[name] = raw;
+    }
+    return Object.keys(result).length > 0 ? result : undefined;
+}
+
+/**
+ * Normalises a theme's element style to the serialised schema. Unknown keys (such as the
+ * legacy "colour" spelling) are dropped and colours are lower-cased, like the model's
+ * style setters do.
+ */
+function normalizeThemeElementStyle(raw: any): any | undefined {
+    if (!raw || typeof raw.tag !== 'string' || raw.tag === '') return undefined;
+    const style: any = { tag: raw.tag };
+    if (typeof raw.colorScheme === 'string' && raw.colorScheme) style.colorScheme = raw.colorScheme;
+    const width = themeNumber(raw.width); if (width !== undefined) style.width = width;
+    const height = themeNumber(raw.height); if (height !== undefined) style.height = height;
+    const background = themeColor(raw.background); if (background !== undefined) style.background = background;
+    const stroke = themeColor(raw.stroke); if (stroke !== undefined) style.stroke = stroke;
+    const strokeWidth = themeNumber(raw.strokeWidth, 1, 10); if (strokeWidth !== undefined) style.strokeWidth = strokeWidth;
+    const color = themeColor(raw.color); if (color !== undefined) style.color = color;
+    const fontSize = themeNumber(raw.fontSize); if (fontSize !== undefined) style.fontSize = fontSize;
+    if (typeof raw.shape === 'string' && raw.shape) style.shape = SHAPE_NORMALIZE[raw.shape.toLowerCase()] ?? raw.shape;
+    if (typeof raw.icon === 'string' && raw.icon) style.icon = raw.icon;
+    if (typeof raw.iconPosition === 'string' && raw.iconPosition) style.iconPosition = ICON_POSITION_NORMALIZE[raw.iconPosition.toLowerCase()] ?? raw.iconPosition;
+    if (typeof raw.border === 'string' && raw.border) style.border = BORDER_NORMALIZE[raw.border.toLowerCase()] ?? raw.border;
+    const opacity = themeNumber(raw.opacity, 0, 100); if (opacity !== undefined) style.opacity = opacity;
+    const metadata = themeBoolean(raw.metadata); if (metadata !== undefined) style.metadata = metadata;
+    const description = themeBoolean(raw.description); if (description !== undefined) style.description = description;
+    const properties = themeProperties(raw.properties); if (properties) style.properties = properties;
+    return style;
+}
+
+/** Normalises a theme's relationship style to the serialised schema. */
+function normalizeThemeRelationshipStyle(raw: any): any | undefined {
+    if (!raw || typeof raw.tag !== 'string' || raw.tag === '') return undefined;
+    const style: any = { tag: raw.tag };
+    if (typeof raw.colorScheme === 'string' && raw.colorScheme) style.colorScheme = raw.colorScheme;
+    const thickness = themeNumber(raw.thickness); if (thickness !== undefined) style.thickness = thickness;
+    const color = themeColor(raw.color); if (color !== undefined) style.color = color;
+    const fontSize = themeNumber(raw.fontSize); if (fontSize !== undefined) style.fontSize = fontSize;
+    const width = themeNumber(raw.width); if (width !== undefined) style.width = width;
+    const dashed = themeBoolean(raw.dashed); if (dashed !== undefined) style.dashed = dashed;
+    if (typeof raw.routing === 'string' && raw.routing) style.routing = ROUTING_NORMALIZE[raw.routing.toLowerCase()] ?? raw.routing;
+    const position = themeNumber(raw.position, 0, 100); if (position !== undefined) style.position = position;
+    const opacity = themeNumber(raw.opacity, 0, 100); if (opacity !== undefined) style.opacity = opacity;
+    const jump = themeBoolean(raw.jump); if (jump !== undefined) style.jump = jump;
+    if (typeof raw.style === 'string' && raw.style) style.style = BORDER_NORMALIZE[raw.style.toLowerCase()] ?? raw.style;
+    const metadata = themeBoolean(raw.metadata); if (metadata !== undefined) style.metadata = metadata;
+    const description = themeBoolean(raw.description); if (description !== undefined) style.description = description;
+    const properties = themeProperties(raw.properties); if (properties) style.properties = properties;
+    return style;
+}
+
 /** Paper margin kept around the diagram on every side (px). */
 const PAPER_MARGIN = 400;
+
+/** MIME type for an icon file, derived from its extension. */
+function iconMimeType(path: string): string {
+    const ext = path.toLowerCase().slice(path.lastIndexOf('.') + 1);
+    switch (ext) {
+        case 'png': return 'image/png';
+        case 'jpg':
+        case 'jpeg': return 'image/jpeg';
+        case 'gif': return 'image/gif';
+        case 'svg': return 'image/svg+xml';
+        case 'webp': return 'image/webp';
+        case 'bmp': return 'image/bmp';
+        default: return 'application/octet-stream';
+    }
+}
 
 /**
  * Sizes the view's paper to its content the same way the graphviz layout does: the
@@ -291,6 +413,12 @@ class JsonGenerator {
     private readonly constants: Map<string, string> = new Map<string, string>();
     private readonly styles: Styles = { elements: [], relationships: [] };
     private readonly themes: Set<string> = new Set<string>;
+    /** Theme declarations paired with the node that declared them, for relative path resolution. */
+    private readonly themeDeclarations: Array<{ location: string; node: AstNode }> = [];
+    /** File-based themes inlined into the workspace styles, so they are dropped from `themes`. */
+    private readonly inlinedThemeLocations: Set<string> = new Set<string>();
+    /** Styles inlined from file-based themes; workspace styles are merged on top of them. */
+    private readonly inlinedThemeStyles: Styles = { elements: [], relationships: [] };
     /** DSL identifier → name of every DeploymentGroup declared in a deployment environment. */
     private readonly deploymentGroupsByIdentifier: Map<string, string> = new Map<string, string>();
     private readonly propertiesWorkspace: Record<string, string> = {};
@@ -344,6 +472,16 @@ class JsonGenerator {
     private viewRefsCache?: { doc: any; version: number; refs: ViewRef[] };
     /** Maps element ID (via getId) → group path string. Replaces mutation of AST $cstNode.groupPath */
     private readonly groupPathMap: Map<string, string> = new Map();
+    /**
+     * Order in which a group path was assigned to an element. A group block and an
+     * `!element` directive nested in a group both set the group, so the later one
+     * in the workspace wins, exactly as repeated assignments do when the workspace
+     * is read from front to back.
+     */
+    private readonly groupPathOrder: Map<string, number> = new Map();
+    private groupAssignmentOrder = 0;
+    /** Group path of each `!element` directive that sits inside a group block. */
+    private readonly extensionGroupPaths: Map<any, { path: string; order: number }> = new Map();
     /** ArchetypeInstance AST node → the base-type element materialised from it. */
     private readonly materialized: Map<any, any> = new Map();
     /** Overlay modifications applied by !elements directives: element ID → modifications */
@@ -476,7 +614,9 @@ class JsonGenerator {
         // Collect !element (ElementExtension) contributions keyed by target AST node.
         this.collectElementExtensions(workspace);
 
-        const themesArray = Array.from(this.themes);
+        // A file-based theme is inlined into the styles, so it is not a client-resolvable
+        // theme reference and must not be emitted.
+        const themesArray = Array.from(this.themes).filter(location => !this.inlinedThemeLocations.has(location));
 
         // Number views in creation order across every view type (1-based).
         this.assignViewOrder(workspace);
@@ -521,12 +661,7 @@ class JsonGenerator {
                     properties: Object.keys(this.propertiesViews).length > 0 ? this.propertiesViews : undefined,
                     themes: themesArray.length > 0 ? themesArray : undefined,
                     // Styles and terminology are always serialized, even when empty.
-                    styles: this.styles.elements.length > 0 || this.styles.relationships.length > 0
-                        ? {
-                            elements: [...this.styles.elements].sort(compareStylesByTag),
-                            relationships: [...this.styles.relationships].sort(compareStylesByTag)
-                        }
-                        : {},
+                    styles: this.outputStyles(),
                     terminology: this.terminology,
                     metadataSymbols: this.metadataSymbols
                 }
@@ -1429,10 +1564,10 @@ class JsonGenerator {
         // Reads theme / themes from a views, styles or root block.
         const extractThemes = (holder: any) => {
             const single = C4Utils.stripQuotes(holder.themeProps?.at(0)?.value);
-            if (single) this.themes.add(isDefaultThemeName(single) ? DEFAULT_THEME_URL : single);
+            if (single) this.declareTheme(single, node);
             holder.themesProps?.at(0)?.values?.forEach((value: string) => {
                 const theme = C4Utils.stripQuotes(value);
-                if (theme) this.themes.add(isDefaultThemeName(theme) ? DEFAULT_THEME_URL : theme);
+                if (theme) this.declareTheme(theme, node);
             });
         };
 
@@ -1461,16 +1596,31 @@ class JsonGenerator {
     }
 
     /**
-     * Resolves declared theme files (theme / themes) and collects their element styles so
-     * Graphviz plans for the sizes the webview will render once the same themes are applied.
-     * The built-in default theme is bundled; absolute http(s) URLs are fetched;
-     * relative/local paths are skipped (the webview resolves them against its own base URL).
+     * Records a theme declaration. The default theme name resolves to its canonical URL;
+     * a location is only kept once, in declaration order.
+     */
+    private declareTheme(rawValue: string, node: AstNode): void {
+        const location = isDefaultThemeName(rawValue) ? DEFAULT_THEME_URL : rawValue;
+        if (this.themes.has(location)) return;
+        this.themes.add(location);
+        this.themeDeclarations.push({ location, node });
+    }
+
+    /**
+     * Resolves declared theme files (theme / themes) and collects their styles.
+     * The built-in default theme is bundled and http(s) URLs are fetched, both only to plan
+     * the Graphviz sizes (the webview applies them at render time). A file-based theme is
+     * inlined into the workspace styles, like the reference parser does, and dropped from
+     * the declared themes because no client can resolve a workspace-relative path.
      */
     private async collectThemeStyles(): Promise<void> {
         // A fresh JsonGenerator is created per generate() call, so clear defensively.
         this.themeStyles.length = 0;
         this.themeRelationshipStyles.length = 0;
-        if (this.themes.size === 0) return;
+        this.inlinedThemeStyles.elements.length = 0;
+        this.inlinedThemeStyles.relationships.length = 0;
+        this.inlinedThemeLocations.clear();
+        if (this.themeDeclarations.length === 0) return;
         // Reading through the (patched) FileSystemProvider reuses the fetchCache in
         // main.ts / main.browser.ts (60s TTL) that already serves !include and
         // extendsUri remote URLs - no separate theme cache is needed.
@@ -1486,28 +1636,99 @@ class JsonGenerator {
                 for (const style of theme.relationships) this.themeRelationshipStyles.push(style);
             }
         };
-        for (const themeUrl of this.themes) {
+        for (const { location, node } of this.themeDeclarations) {
             // The built-in default theme is bundled: its cloud URL is no longer served.
-            if (isDefaultThemeUrl(themeUrl)) {
+            if (isDefaultThemeUrl(location)) {
                 addThemeStyles(DEFAULT_THEME);
                 continue;
             }
-            if (!/^https?:\/\//i.test(themeUrl)) continue;
-            if (!fs || typeof fs.readFile !== 'function') continue;
+            if (/^https?:\/\//i.test(location)) {
+                if (!fs || typeof fs.readFile !== 'function') continue;
+                try {
+                    const text = await fs.readFile(URI.parse(location));
+                    addThemeStyles(JSON.parse(text));
+                } catch (err) {
+                    // One-line, stack-less: the failure is either a remote-cache hit
+                    // ("Cached document is invalid") or a network/TLS error. A full
+                    // stack trace here is pure noise, repeated on every rebuild.
+                    const reason = (err instanceof Error) ? err.message : String(err);
+                    // No file system (e.g. Langium's EmptyFileSystem in unit tests):
+                    // themes are simply not merged, so skip the warning entirely.
+                    if (reason === 'No file system is available.') continue;
+                    console.warn(`[C4 Graphviz] Could not load theme ${location}: ${reason}`);
+                }
+                continue;
+            }
+            // Everything else addresses a theme file relative to the declaring document.
+            const theme = await this.loadFileTheme(location, node);
+            if (!theme) continue;
+            addThemeStyles(theme);
+            for (const raw of Array.isArray(theme.elements) ? theme.elements : []) {
+                const style = normalizeThemeElementStyle(raw);
+                if (style) this.inlinedThemeStyles.elements.push(style);
+            }
+            for (const raw of Array.isArray(theme.relationships) ? theme.relationships : []) {
+                const style = normalizeThemeRelationshipStyle(raw);
+                if (style) this.inlinedThemeStyles.relationships.push(style);
+            }
+            this.inlinedThemeLocations.add(location);
+        }
+    }
+
+    /**
+     * Reads a file-based theme and converts its relative icon references into data URIs,
+     * matching the reference implementation. Returns undefined when the file cannot be read
+     * (the declaration then stays in `themes` untouched).
+     */
+    private async loadFileTheme(location: string, node: AstNode): Promise<any | undefined> {
+        const fs = this.services.shared.workspace.FileSystemProvider;
+        if (!fs || typeof fs.readFile !== 'function') return undefined;
+        const themeUri = includeResolver.resolveTargetUri(location, node);
+        if (!themeUri) return undefined;
+        try {
+            const theme = JSON.parse(await fs.readFile(themeUri));
+            await this.inlineThemeIcons(theme, themeUri);
+            return theme;
+        } catch (err) {
+            const reason = (err instanceof Error) ? err.message : String(err);
+            if (reason === 'No file system is available.') return undefined;
+            console.warn(`[C4 Graphviz] Could not load theme ${location}: ${reason}`);
+            return undefined;
+        }
+    }
+
+    /** Rewrites icon paths relative to the theme file into data URIs (http/data URIs are kept). */
+    private async inlineThemeIcons(theme: any, themeUri: URI): Promise<void> {
+        const fs = this.services.shared.workspace.FileSystemProvider;
+        if (!fs || typeof fs.readBinary !== 'function' || !Array.isArray(theme?.elements)) return;
+        for (const style of theme.elements) {
+            const icon = style?.icon;
+            if (typeof icon !== 'string' || icon === '') continue;
+            if (/^https?:\/\//i.test(icon) || icon.startsWith('data:')) continue;
             try {
-                const text = await fs.readFile(URI.parse(themeUrl));
-                addThemeStyles(JSON.parse(text));
-            } catch (err) {
-                // One-line, stack-less: the failure is either a remote-cache hit
-                // ("Cached document is invalid") or a network/TLS error. A full
-                // stack trace here is pure noise, repeated on every rebuild.
-                const reason = (err instanceof Error) ? err.message : String(err);
-                // No file system (e.g. Langium's EmptyFileSystem in unit tests):
-                // themes are simply not merged, so skip the warning entirely.
-                if (reason === 'No file system is available.') continue;
-                console.warn(`[C4 Graphviz] Could not load theme ${themeUrl}: ${reason}`);
+                const iconUri = includeResolver.resolveTargetUri(icon, themeUri);
+                if (!iconUri) continue;
+                const bytes = await fs.readBinary(iconUri);
+                style.icon = `data:${iconMimeType(iconUri.path)};base64,${base64EncodeBytes(bytes)}`;
+            } catch {
+                // An unreadable icon keeps its declared path, like a theme without an icon.
             }
         }
+    }
+
+    /**
+     * Builds the styles to serialize: file-based theme styles are the base and workspace
+     * styles override them field by field, one entry per tag and colour scheme.
+     */
+    private outputStyles(): any {
+        const elements = mergeStyles(this.inlinedThemeStyles.elements, this.styles.elements);
+        const relationships = mergeStyles(this.inlinedThemeStyles.relationships, this.styles.relationships);
+        // Styles and terminology are always serialized, even when empty.
+        if (elements.length === 0 && relationships.length === 0) return {};
+        return {
+            elements: elements.sort(compareStylesByTag),
+            relationships: relationships.sort(compareStylesByTag)
+        };
     }
 
     /**
@@ -1674,7 +1895,7 @@ class JsonGenerator {
                 }
                 // Store group path in the map instead of mutating AST
                 if (groupStack.length > 0) {
-                    this.groupPathMap.set(this.getId(element), groupStack.join(this.groupSeparator));
+                    this.assignGroupPath(element, groupStack.join(this.groupSeparator));
                 }
                 this.elements.push(element);
                 // Recurse into element children (SoftwareSystem → Containers, etc.) with empty group stack
@@ -1711,6 +1932,14 @@ class JsonGenerator {
         // resolve and appear in the generated JSON. The ElementExtension itself is
         // a directive, not an element - only its child collections are processed.
         const processElementExtension = (ext: any): void => {
+            // `!element` inside a group block puts the extended element into that
+            // group; the target is resolved once every element has been collected.
+            if (groupStack.length > 0) {
+                this.extensionGroupPaths.set(ext, {
+                    path: groupStack.join(this.groupSeparator),
+                    order: ++this.groupAssignmentOrder
+                });
+            }
             const extEntries: any[] = Array.isArray(ext.includes) ? [...ext.includes] : [];
             for (const collection of [
                 ext.containers, ext.components, ext.nodes, ext.infrastructureNodes,
@@ -2348,6 +2577,18 @@ class JsonGenerator {
         return this.groupPathMap.get(this.getId(node));
     }
 
+    /**
+     * Records a group path for an element. The assignment that comes last in the
+     * workspace keeps the group, so a declaration inside a group followed by an
+     * `!element` in another group (or the other way around) resolves the same way
+     * as when the workspace is read sequentially.
+     */
+    private assignGroupPath(element: AstNode | undefined, path: string): void {
+        const id = this.getId(element);
+        this.groupPathMap.set(id, path);
+        this.groupPathOrder.set(id, ++this.groupAssignmentOrder);
+    }
+
     private readonly resolveTarget = (rel : Relationship | ImplicitRelationship) => this.el((this.isThisReference(rel.target) || rel.targetThis) ? this.resolveContextElement(rel) : rel.target?.ref);
     private readonly resolveSource = (rel : Relationship | ImplicitRelationship) => this.el((isImplicitRelationship(rel) || this.isThisReference(rel.source) || rel.sourceThis) ? this.resolveContextElement(rel) : rel.source?.ref);
 
@@ -2963,13 +3204,21 @@ class JsonGenerator {
      * target for implied-relationship projection. A Component target yields itself, its
      * parent Container and that Container's parent SoftwareSystem; a Container target
      * yields itself and its parent SoftwareSystem; a SoftwareSystem target yields only
-     * itself. Other element kinds yield nothing.
+     * itself. A Person or a Custom element has no parents, so it is the only level.
      */
     private resolveTargetHierarchy(target: NamedElement): {
         component?: Component;
         container?: Container;
         softwareSystem?: SoftwareSystem;
+        person?: Person;
+        custom?: CustomElement;
     } {
+        if (isPerson(target)) {
+            return { person: target };
+        }
+        if (isCustomElement(target)) {
+            return { custom: target };
+        }
         if (isComponent(target)) {
             const container = this.resolveComponentParent(target);
             return {
@@ -3091,7 +3340,7 @@ class JsonGenerator {
                     if(this.shouldGenerateImplied(rel)) {
 
                         const sourceSoftwareSystem = this.resolveContainerParent(sourceContainer);
-                        const { component: targetComponent, container: targetContainer, softwareSystem: targetSoftwareSystem } = this.resolveTargetHierarchy(target);
+                        const { component: targetComponent, container: targetContainer, softwareSystem: targetSoftwareSystem, person: targetPerson, custom: targetCustom } = this.resolveTargetHierarchy(target);
 
                         // implied: source Container → target Container (same-level sibling)
                         // skip self-reference and exact duplicate of the explicit relationship
@@ -3110,6 +3359,10 @@ class JsonGenerator {
                             // implied: source SoftwareSystem → target SoftwareSystem (cross-system)
                             // skip self-reference
                             this.pushImplied(rels, rel, sourceSoftwareSystem, targetSoftwareSystem);
+                            // implied: source SoftwareSystem → target Person / Custom element
+                            // (they have no parents, so this is the only level above the target)
+                            this.pushImplied(rels, rel, sourceSoftwareSystem, targetPerson);
+                            this.pushImplied(rels, rel, sourceSoftwareSystem, targetCustom);
                         }
                     }
                 }
@@ -3151,7 +3404,7 @@ class JsonGenerator {
                     if(this.shouldGenerateImplied(rel)) {
                         const sourceContainer = this.resolveComponentParent(sourceComponent);
                         const sourceSoftwareSystem = sourceContainer ? this.resolveContainerParent(sourceContainer) : undefined;
-                        const { component: targetComponent, container: targetContainer, softwareSystem: targetSoftwareSystem } = this.resolveTargetHierarchy(target);
+                        const { component: targetComponent, container: targetContainer, softwareSystem: targetSoftwareSystem, person: targetPerson, custom: targetCustom } = this.resolveTargetHierarchy(target);
 
                         // implied: source Component → target Container (parent of target)
                         // skip self-referencing parent container and exact duplicate
@@ -3170,6 +3423,9 @@ class JsonGenerator {
                             // implied: source Container → target SoftwareSystem (parent of target)
                             // skip relationship to own parent system                        
                             this.pushImplied(rels, rel, sourceContainer, targetSoftwareSystem);
+                            // implied: source Container → target Person / Custom element
+                            this.pushImplied(rels, rel, sourceContainer, targetPerson);
+                            this.pushImplied(rels, rel, sourceContainer, targetCustom);
 
                             if(sourceSoftwareSystem) {
                                 // implied: source SoftwareSystem → target Component (grandparent → component)
@@ -3181,6 +3437,9 @@ class JsonGenerator {
                                 // implied: source SoftwareSystem → target SoftwareSystem (cross-system)
                                 // skip self-reference
                                 this.pushImplied(rels, rel, sourceSoftwareSystem, targetSoftwareSystem);
+                                // implied: source SoftwareSystem → target Person / Custom element
+                                this.pushImplied(rels, rel, sourceSoftwareSystem, targetPerson);
+                                this.pushImplied(rels, rel, sourceSoftwareSystem, targetCustom);
                             }
                         }
                     }
@@ -6481,20 +6740,24 @@ class JsonGenerator {
     /** Resolves a reference text (identifier, name, or qualified path) to a collected element. */
     private findElementByReferenceText(text: string): NamedElement | undefined {
         const name = C4Utils.stripQuotes(text);
+        // Identifiers are matched without regard to case, as the reference parser does.
+        const matchesIdentifier = (element: NamedElement, candidate: string): boolean => {
+            const id = this.elementId(element);
+            if (typeof id !== 'string' || id.length === 0) return false;
+            return id.toLowerCase() === candidate.toLowerCase();
+        };
         // The qualified path only identifies an element that declares its own id;
         // for id-less children it would degenerate to the parent's identifier and
         // steal references meant for the parent (e.g. a group).
-        const exact = this.elements.find(element => {
-            const id = this.elementId(element);
-            return id === name
-                || C4Utils.stripQuotes(this.displayName(element)) === name
-                || (typeof id === 'string' && id.length > 0
-                    && this.qualifiedIdentifier(element) === name);
-        });
+        const exact = this.elements.find(element =>
+            matchesIdentifier(element, name)
+            || C4Utils.stripQuotes(this.displayName(element)) === name
+            || (typeof this.elementId(element) === 'string'
+                && this.qualifiedIdentifier(element).toLowerCase() === name.toLowerCase()));
         if (exact) return exact;
         const lastSegment = name.split('.').pop() ?? name;
         return this.elements.find(element =>
-            this.elementId(element) === lastSegment
+            matchesIdentifier(element, lastSegment)
             || C4Utils.stripQuotes(this.displayName(element)) === lastSegment);
     }
 
@@ -7362,6 +7625,17 @@ class JsonGenerator {
                     }
                 }
                 if (!key) continue;
+                // An `!element` declared inside a group puts the target into that
+                // group, unless a later assignment already placed it elsewhere.
+                const groupPath = this.extensionGroupPaths.get(ext);
+                if (groupPath) {
+                    const targetId = this.getId(key);
+                    const assigned = this.groupPathOrder.get(targetId);
+                    if (assigned === undefined || assigned < groupPath.order) {
+                        this.groupPathMap.set(targetId, groupPath.path);
+                        this.groupPathOrder.set(targetId, groupPath.order);
+                    }
+                }
                 const list = this.elementExtensionsByTarget.get(key);
                 if (list) {
                     list.push(ext);
@@ -8513,18 +8787,23 @@ class JsonGenerator {
                         if(!environment || environment === this.deploymentEnvironmentOf(el)) elementsAtView.add(el);
                     }
                     if(isSoftwareSystemInstance(el)) {
-                        if ((!environment || environment === this.deploymentEnvironmentOf(el)) && (!softwareSystem || softwareSystem === this.el(el.softwareSystem.ref))) elementsAtView.add(el);
+                        // Instances of the scoped system are not permitted on its own
+                        // deployment view (DeploymentView.checkElementCanBeAdded), every
+                        // other instance is.
+                        if ((!environment || environment === this.deploymentEnvironmentOf(el)) && (!softwareSystem || softwareSystem !== this.el(el.softwareSystem.ref))) elementsAtView.add(el);
                     }
                     if(isContainerInstance(el)) {
                         if ((!environment || environment === this.deploymentEnvironmentOf(el)) && (!softwareSystem || (el.container.ref !== undefined && this.resolveContainerParent(el.container.ref) === softwareSystem))) elementsAtView.add(el);
                     }
                 }
 
-                // add any additional element that has a relationship with an already visible element
+                // `include *` also pulls in the nearest custom elements of the elements
+                // already in the view; other element kinds appear only when the view
+                // content itself places them there.
                 const include = new Set<RelationshipMember>();
                 for (const r of rels) {
-                    if (elementsAtView.has(r.target) && isAllowed(r.source)) include.add(r.source);
-                    if (elementsAtView.has(r.source) && isAllowed(r.target)) include.add(r.target);
+                    if (elementsAtView.has(r.target) && isCustomElement(r.source) && isAllowed(r.source)) include.add(r.source);
+                    if (elementsAtView.has(r.source) && isCustomElement(r.target) && isAllowed(r.target)) include.add(r.target);
                 }
                 include.forEach(el => elementsAtView.add(el));
 

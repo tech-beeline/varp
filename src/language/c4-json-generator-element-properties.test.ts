@@ -117,6 +117,20 @@ model {
         expect(json.model.softwareSystems[0].properties).toEqual({ a: 'overlay', keep: 'own-keep' });
     });
 
+    it('keeps "=" inside unquoted property values', async () => {
+        const json = await generate(`workspace {
+model {
+    sys = softwareSystem "Sys" {
+        properties {
+            "metrics" rps=30;latency=100;error_rate=0.05
+        }
+    }
+}
+}
+`);
+        expect(json.model.softwareSystems[0].properties).toEqual({ metrics: 'rps=30;latency=100;error_rate=0.05' });
+    });
+
     it('emits the properties declared on a relationship', async () => {
         const json = await generate(`workspace {
 model {

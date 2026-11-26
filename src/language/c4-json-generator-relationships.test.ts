@@ -119,3 +119,67 @@ describe('duplicate relationships', () => {
         expect(aToB.map((r: any) => r.description).sort()).toEqual(['Uses', 'Uses twice']);
     });
 });
+
+describe('implied relationships towards an element without parents', () => {
+    const DSL = (target: string, relationship: string) => `workspace {
+    model {
+        !impliedRelationships true
+        ${target}
+        s = softwareSystem "S" {
+            c = container "C" {
+                comp = component "Comp"
+            }
+        }
+        ${relationship}
+    }
+}
+`;
+
+    /** Relationships the owner has towards the given destination. */
+    function relationshipsTo(owner: any, destinationId: string): any[] {
+        return (owner?.relationships ?? []).filter((rel: any) => rel.destinationId === destinationId);
+    }
+
+    it('raises a container relationship to the software system for a person', async () => {
+        const json = await generate(DSL('u = person "User"', 'c -> u "Uses"'));
+        const person = json.model.people[0];
+        const system = json.model.softwareSystems[0];
+        const container = system.containers[0];
+        const declared = relationshipsTo(container, person.id);
+
+        expect(declared).toHaveLength(1);
+        const implied = relationshipsTo(system, person.id);
+        expect(implied).toHaveLength(1);
+        expect(implied[0].linkedRelationshipId).toBe(declared[0].id);
+    });
+
+    it('raises a component relationship to the container and the software system', async () => {
+        const json = await generate(DSL('u = person "User"', 'comp -> u "Calls"'));
+        const person = json.model.people[0];
+        const system = json.model.softwareSystems[0];
+        const container = system.containers[0];
+        const declared = relationshipsTo(container.components[0], person.id);
+
+        expect(declared).toHaveLength(1);
+        for (const owner of [container, system]) {
+            const implied = relationshipsTo(owner, person.id);
+            expect(implied).toHaveLength(1);
+            expect(implied[0].linkedRelationshipId).toBe(declared[0].id);
+        }
+    });
+
+    it('raises a component relationship to the container and the software system for a custom element', async () => {
+        const json = await generate(DSL('u = element "Box"', 'comp -> u "Calls"'));
+        const custom = json.model.customElements[0];
+        const system = json.model.softwareSystems[0];
+        const container = system.containers[0];
+        const declared = relationshipsTo(container.components[0], custom.id);
+
+        expect(declared).toHaveLength(1);
+        for (const owner of [container, system]) {
+            const implied = relationshipsTo(owner, custom.id);
+            expect(implied).toHaveLength(1);
+            expect(implied[0].linkedRelationshipId).toBe(declared[0].id);
+        }
+    });
+});

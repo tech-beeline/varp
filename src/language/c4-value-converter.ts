@@ -16,6 +16,13 @@
 
 import { isLeafCstNode, ValueConverter, CstNode, ValueType, GrammarAST } from "langium";
 
+const PROPERTY_RULES = new Set(['PropertyKey', 'PropertyValue']);
+
+function isPropertyRule(ruleCall: { rule?: { ref?: { name?: string } } }): boolean {
+    const name = ruleCall.rule?.ref?.name;
+    return name !== undefined && PROPERTY_RULES.has(name);
+}
+
 /**
  * Custom value converter for C4 DSL.
  * Strips the trailing '=' from ASSIGNMENT tokens used in element ID assignments
@@ -36,6 +43,12 @@ export class C4ValueConverter implements ValueConverter {
             let current: CstNode | undefined = cstNode.container;
             while (current) {
                 const source = current.grammarSource;
+                // Data type rules (`PropertyKey`/`PropertyValue`) concatenate their
+                // tokens without an `Assignment` node in the CST, so the enclosing
+                // rule has to be recognised by name; '=' is part of the property text.
+                if (GrammarAST.isRuleCall(source) && isPropertyRule(source)) {
+                    return input;
+                }
                 if (GrammarAST.isAssignment(source)) {
                     // Preserve '=' for property key/value assignments (name=value syntax)
                     const preserve = ['name', 'value', 'items', 'propertyKey', 'propertyValue'];

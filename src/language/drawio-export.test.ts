@@ -649,6 +649,7 @@ workspace {
     views {
         deployment s "Production" "deployment" {
             include *
+            include odbInstance
         }
     }
 }

@@ -445,7 +445,7 @@ DarkStyleBlock:
 // element "tag" { shape Box, background #ff0000, ... }
 // Defines visual properties for elements with a specific tag
 ElementStyle:
-    ELEMENT_KW tag=STRING '{'
+    ELEMENT_KW tag=MetaValue '{'
         (
             NL+ shapeProps+=ShapeProperty
             | NL+ backgroundProps+=BackgroundProperty
@@ -591,7 +591,7 @@ ArchetypeInstance:
 
 // relationship "tag" { thickness 2, color #ff0000, ... }
 RelationshipStyle:
-    RELATIONSHIP_KW tag=(STRING) '{'
+    RELATIONSHIP_KW tag=MetaValue '{'
         (
             NL+ thicknessProps+=ThicknessProperty
             | NL+ colorProps+=ColorProperty 
@@ -729,6 +729,12 @@ View:
 // and hyphens, so this covers names, descriptions, tags, technologies and keys.
 StringValue returns string:
     STRING | UNQUOTED_STRING;
+
+// A positional argument value: a literal or a reserved word. The reference
+// tokenizer compares tokens by their text, so a keyword is an ordinary value in
+// argument positions such as element headers and style tags.
+MetaValue returns string:
+    STRING | UNQUOTED_STRING | AnyKeyword;
 
 // View key fragment — used for explicit view keys
 fragment Key:
@@ -1527,20 +1533,20 @@ ImplicitRelationship:
 // Positional like the reference: the token after the name is the description, the
 // next one is the tags; either may be a literal (unquoted) token.
 fragment PersonMeta:
-    (description=StringValue QuotedTag)
+    (description=MetaValue QuotedTag)
     |
-    (description=StringValue UnquotedTag)
+    (description=MetaValue UnquotedTag)
     |
-    (description=StringValue);
+    (description=MetaValue);
 
 // ─── SoftwareSystemMeta fragment ───────────────────────────────────────────
 // Software systems have no technology: softwaresystem <name> [description] [tags]
 fragment SoftwareSystemMeta:
-    (description=StringValue QuotedTag)
+    (description=MetaValue QuotedTag)
     |
-    (description=StringValue UnquotedTag)
+    (description=MetaValue UnquotedTag)
     |
-    (description=StringValue);
+    (description=MetaValue);
 
 // Person: person <name> [description] [tags] { ... }
 Person:
@@ -1670,21 +1676,21 @@ DeploymentGroup:
 // Parses description, technology, tags (quoted/unquoted), and instances count
 fragment DeploymentNodeMeta:
     (
-        (description=StringValue technology=StringValue (',' technologyParts+=StringValue)* QuotedTag instances=UNQUOTED_STRING)
+        (description=MetaValue technology=MetaValue (',' technologyParts+=MetaValue)* QuotedTag instances=UNQUOTED_STRING)
         |
-        (description=StringValue technology=StringValue (',' technologyParts+=StringValue)* UnquotedTag instances=UNQUOTED_STRING)
+        (description=MetaValue technology=MetaValue (',' technologyParts+=MetaValue)* UnquotedTag instances=UNQUOTED_STRING)
         |
-        (description=StringValue technology=StringValue (',' technologyParts+=StringValue)* QuotedTag)
+        (description=MetaValue technology=MetaValue (',' technologyParts+=MetaValue)* QuotedTag)
         |
-        (description=StringValue technology=StringValue (',' technologyParts+=StringValue)* UnquotedTag)
+        (description=MetaValue technology=MetaValue (',' technologyParts+=MetaValue)* UnquotedTag)
         |
-        (description=StringValue technology=StringValue (',' technologyParts+=StringValue)*)
+        (description=MetaValue technology=MetaValue (',' technologyParts+=MetaValue)*)
         |
-        (description=StringValue UnquotedTag instances=UNQUOTED_STRING)
+        (description=MetaValue UnquotedTag instances=UNQUOTED_STRING)
         |
-        (description=StringValue UnquotedTag)
+        (description=MetaValue UnquotedTag)
         |
-        (description=StringValue)
+        (description=MetaValue)
         |
         (instances=UNQUOTED_STRING)
     )?;
@@ -1741,10 +1747,10 @@ fragment Name:
 // Shared by Container, Component, InfrastructureNode: the token after the description
 // is the technology, so tags always follow it.
 fragment Meta:
-    (description=StringValue technology=StringValue (',' technologyParts+=StringValue)* QuotedTag)
-    | (description=StringValue technology=StringValue (',' technologyParts+=StringValue)* UnquotedTag)
-    | (description=StringValue technology=StringValue (',' technologyParts+=StringValue)*)
-    | (description=StringValue);
+    (description=MetaValue technology=MetaValue (',' technologyParts+=MetaValue)* QuotedTag)
+    | (description=MetaValue technology=MetaValue (',' technologyParts+=MetaValue)* UnquotedTag)
+    | (description=MetaValue technology=MetaValue (',' technologyParts+=MetaValue)*)
+    | (description=MetaValue);
 
 // InfrastructureNode: infrastructureNode <name> [description] [technology] [tags] { ... }
 InfrastructureNode:

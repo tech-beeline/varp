@@ -42,6 +42,12 @@ async function generateWithServices(services: any, dsl: string): Promise<any> {
     throw new Error('No workspace found');
 }
 
+/** Returns the workspace a built document declares, unwrapping the document root. */
+function unwrapWorkspace(doc: { parseResult: { value: unknown } }): any {
+    const root = doc.parseResult.value as any;
+    return isWorkspace(root) ? root : root.workspaces[0];
+}
+
 /** Creates services whose file system provider answers from the given in-memory files. */
 function createFileServices(files: Record<string, string>, binary: Record<string, Uint8Array> = {}): any {
     const services = createC4Services({ connection: undefined as any, ...EmptyFileSystem }).C4;
@@ -150,5 +156,32 @@ describe('themes', () => {
             tag: 'Custom',
             icon: 'data:image/png;base64,Zm9v'
         });
+    });
+
+    it('inlines a theme declared in a file included from a views block', async () => {
+        const theme = { elements: [{ tag: 'Custom', background: '#010203' }] };
+        const services = createFileServices({ 'file:///themes/base.json': JSON.stringify(theme) });
+        const workspaceDoc = services.shared.workspace.LangiumDocumentFactory.fromString(`workspace {
+    model {
+        a = softwareSystem "A"
+    }
+    views {
+        !include styles.dsl
+        systemContext a {
+            include *
+        }
+    }
+}
+`, URI.parse('file:///themes/workspace.dsl'));
+        const stylesDoc = services.shared.workspace.LangiumDocumentFactory.fromString('themes base.json\n', URI.parse('file:///themes/styles.dsl'));
+        for (const doc of [workspaceDoc, stylesDoc]) {
+            services.shared.workspace.LangiumDocuments.addDocument(doc);
+        }
+        await services.shared.workspace.DocumentBuilder.build([workspaceDoc, stylesDoc]);
+
+        const json = await new C4JsonGenerator(services).generate(unwrapWorkspace(workspaceDoc));
+
+        expect(json.views.configuration.themes).toBeUndefined();
+        expect(json.views.configuration.styles.elements).toContainEqual({ tag: 'Custom', background: '#010203' });
     });
 });

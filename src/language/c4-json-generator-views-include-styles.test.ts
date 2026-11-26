@@ -29,7 +29,10 @@ const ROOT = join(tmpdir(), 'c4-views-include-styles');
 beforeAll(() => {
     rmSync(ROOT, { recursive: true, force: true });
     mkdirSync(ROOT, { recursive: true });
-    writeFileSync(join(ROOT, 'styles.dsl'), `styles {
+    writeFileSync(join(ROOT, 'styles.dsl'), `terminology {
+    container "Application"
+}
+styles {
     relationship "Relationship" {
         routing Direct
     }
@@ -77,5 +80,10 @@ describe('styles included from a views block', () => {
         expect(json.views.configuration.styles.relationships).toEqual([
             { tag: 'Relationship', routing: 'Direct' }
         ]);
+    });
+
+    it('collects the terminology of an included file', async () => {
+        const json = await generate();
+        expect(json.views.configuration.terminology).toEqual({ container: 'Application' });
     });
 });

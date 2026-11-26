@@ -14,7 +14,7 @@
 	limitations under the License.
 */
 
-import { DefaultLinker, type AstNodeDescription, type LinkingError, type ReferenceInfo } from 'langium';
+import { DefaultLinker, type AstNodeDescription, type DefaultReference, type LangiumDocument, type LinkingError, type ReferenceInfo } from 'langium';
 import {
     isArchetypeInstance,
     isElementExtension,
@@ -23,6 +23,12 @@ import {
     isSingleElementExpression,
 } from '../generated/ast';
 import { getBlockTokens } from './c4-tokens';
+
+/**
+ * Marker for a deployment group reference that names no declared group: such a
+ * reference stays targetless and produces no diagnostic.
+ */
+const IGNORED_DEPLOYMENT_GROUP = Symbol('ignoredDeploymentGroup');
 
 /**
  * Linker whose messages name what the document is missing.
@@ -34,6 +40,22 @@ import { getBlockTokens } from './c4-tokens';
  * that accepts instances a misspelled keyword parses as one.
  */
 export class C4Linker extends DefaultLinker {
+    /**
+     * A deployment group reference that names no declared group is ignored by the
+     * reference implementation (a single value after an instance may be a tag, and
+     * an environment name is accepted for backwards compatibility), so it is not an
+     * error here. The marker removes the entry from the reported diagnostics, while
+     * the default `unlink` resets it on the next build, so a group declared later
+     * links normally.
+     */
+    override async link(document: LangiumDocument, cancelToken?: Parameters<DefaultLinker['link']>[1]): Promise<void> {
+        await super.link(document, cancelToken);
+        for (const reference of document.references) {
+            if (reference.error?.info.property === 'deploymentGroups') {
+                (reference as DefaultReference as any)._ref = IGNORED_DEPLOYMENT_GROUP;
+            }
+        }
+    }
     protected override createLinkingError(refInfo: ReferenceInfo, targetDescription?: AstNodeDescription): LinkingError {
         const error = super.createLinkingError(refInfo, targetDescription);
         const message = this.describeMissingTarget(refInfo);

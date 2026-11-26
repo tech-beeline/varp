@@ -662,7 +662,7 @@ class JsonGenerator {
                     themes: themesArray.length > 0 ? themesArray : undefined,
                     // Styles and terminology are always serialized, even when empty.
                     styles: this.outputStyles(),
-                    terminology: this.terminology,
+                    terminology: this.sortedDeep(this.terminology),
                     metadataSymbols: this.metadataSymbols
                 }
             }
@@ -885,6 +885,25 @@ class JsonGenerator {
     }
 
     /**
+     * Returns a deep copy with object keys sorted alphabetically. The reference
+     * serializer enables alphabetical property ordering, so payloads built from the
+     * same model keep the same shape regardless of declaration order.
+     */
+    private sortedDeep<T>(value: T): T {
+        if (Array.isArray(value)) {
+            return value.map(item => this.sortedDeep(item)) as unknown as T;
+        }
+        if (value && typeof value === 'object') {
+            const sorted: Record<string, unknown> = {};
+            for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+                sorted[key] = this.sortedDeep((value as Record<string, unknown>)[key]);
+            }
+            return sorted as T;
+        }
+        return value;
+    }
+
+    /**
      * Collect terminology overrides from workspace configuration.
      * Maps type keys (person, softwareSystem, container, etc.) to custom display terms.
      * Used by Structurizr renderer to replace default type labels in diagrams.
@@ -894,6 +913,12 @@ class JsonGenerator {
         const nodeUri = AstUtils.getDocument(node)?.uri.toString();
         if (nodeUri && visited.has(nodeUri)) return;
         if (nodeUri) visited.add(nodeUri);
+
+        // Terminology of an extended workspace comes before the extending workspace's own.
+        if (isWorkspace(node) && node.extendsUri) {
+            const parent = this.resolveParentWorkspace(node, node.extendsUri);
+            if (parent) this.collectTerminology(parent, visited);
+        }
 
         // Terminology blocks live inside `views` blocks, so inspect the node itself
         // plus any wrapped workspaces (a C4Document root wraps its workspaces).
@@ -911,15 +936,14 @@ class JsonGenerator {
             });
         }
 
-        // Recurse into includes
+        // Recurse into includes, including the ones nested in views styles blocks
+        // (`views { !include styles.dsl }`), where terminology commonly lives.
         const includes = isC4Document(node) || isWorkspace(node) ? node.includes : undefined;
-        if (includes) {
-            for (const inc of includes) {
-                if (!inc.file) continue;
-                const resolved = this.resolveIncludedRoot(node, inc.file);
-                if (resolved) {
-                    this.collectTerminology(resolved, visited);
-                }
+        for (const inc of [...includes ?? [], ...this.nestedConfigurationIncludes(node)]) {
+            if (!inc.file) continue;
+            const resolved = this.resolveIncludedRoot(node, inc.file);
+            if (resolved) {
+                this.collectTerminology(resolved, visited);
             }
         }
     }
@@ -1582,17 +1606,35 @@ class JsonGenerator {
             if (views) extractThemes(views);
         }
 
-        // Recurse into includes
+        // Recurse into includes, including the ones nested in views styles blocks
+        // (`views { !include styles.dsl }`), where themes are commonly declared.
         const includes = isC4Document(node) || isWorkspace(node) || isViewsBlock(node) || isStylesBlock(node)
             ? node.includes : undefined;
-        includes?.forEach((includeDirective : Include) => {
-            if (includeDirective.file) {
-                const includedRoot = this.resolveIncludedRoot(node, includeDirective.file);
-                if (includedRoot) {
-                    this.collectThemes(includedRoot, visited);
-                }
+        for (const includeDirective of [...includes ?? [], ...this.nestedConfigurationIncludes(node)]) {
+            if (!includeDirective.file) continue;
+            const includedRoot = this.resolveIncludedRoot(node, includeDirective.file);
+            if (includedRoot) {
+                this.collectThemes(includedRoot, visited);
             }
-        });
+        }
+    }
+
+    /**
+     * `!include` directives nested inside the views and styles blocks of a document,
+     * which a views-level import uses to pull in configuration fragments.
+     */
+    private nestedConfigurationIncludes(node: AstNode): Include[] {
+        const includes: Include[] = [];
+        for (const views of (node as any).viewsBlocks ?? []) {
+            includes.push(...views.includes ?? []);
+            for (const styles of views.stylesProps ?? []) {
+                includes.push(...styles.includes ?? []);
+            }
+        }
+        for (const styles of (node as any).stylesProps ?? []) {
+            includes.push(...styles.includes ?? []);
+        }
+        return includes;
     }
 
     /**
@@ -1726,8 +1768,8 @@ class JsonGenerator {
         // Styles and terminology are always serialized, even when empty.
         if (elements.length === 0 && relationships.length === 0) return {};
         return {
-            elements: elements.sort(compareStylesByTag),
-            relationships: relationships.sort(compareStylesByTag)
+            elements: this.sortedDeep(elements.sort(compareStylesByTag)),
+            relationships: this.sortedDeep(relationships.sort(compareStylesByTag))
         };
     }
 
@@ -2437,7 +2479,10 @@ class JsonGenerator {
     /** Returns the description text for a node, with constant substitution applied. */
     private description(node: AstNode | undefined) {
         const overlay = this.elementOverlays.get(this.getId(node))?.description;
-        const own = overlay ?? (node as any)?.description ?? (node as any)?.descriptionProps?.[0]?.value;
+        // An in-block `description "..."` overwrites the positional description
+        // (the reference parser's description parser calls setDescription).
+        const declared = (node as any)?.descriptionProps?.[0]?.value;
+        const own = overlay ?? declared ?? (node as any)?.description;
         const value = own ?? this.archetypeDefaults(node).description;
         if (value === undefined || value === null || value === '') {
             return undefined;

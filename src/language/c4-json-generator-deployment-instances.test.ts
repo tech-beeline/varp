@@ -359,6 +359,26 @@ describe('deployment groups', () => {
         expect(projected(uiOne, backendTwo)).toBe(false);
         expect(projected(uiTwo, backendOne)).toBe(false);
     });
+
+    it('ignores a group reference that names no declared group', async () => {
+        const json = await generate(`workspace {
+    model {
+        ss = softwareSystem "Software System" {
+            c = container "Container"
+        }
+        live = deploymentEnvironment "Live" {
+            node = deploymentNode "Node" {
+                deploymentGroup missingGroup
+                instance = containerInstance c
+            }
+        }
+    }
+}
+`);
+        const instance = collect(json.model, node => Array.isArray(node.containerInstances)).flatMap(node => node.containerInstances)[0];
+        expect(instance).toBeDefined();
+        expect(instance.deploymentGroups).toBeUndefined();
+    });
 });
 
 const containerToSystemDsl = `workspace {

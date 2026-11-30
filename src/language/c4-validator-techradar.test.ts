@@ -217,6 +217,74 @@ describe('technology on hold', () => {
 	});
 });
 
+describe('technology on dynamic view steps', () => {
+	const step = (technology: string) => `workspace {
+    model {
+        a = softwareSystem "A" {
+            c = container "C"
+        }
+        b = softwareSystem "B" {
+            d = container "D"
+        }
+        c -> d "Sends"
+    }
+    views {
+        dynamic a "Scenario" {
+            c -> d "Step" "${technology}"
+        }
+    }
+}`;
+
+	const stepWithProperty = (technology: string) => `workspace {
+    model {
+        a = softwareSystem "A" {
+            c = container "C"
+        }
+        b = softwareSystem "B" {
+            d = container "D"
+        }
+        c -> d "Sends"
+    }
+    views {
+        dynamic a "Scenario" {
+            c -> d "Step" {
+                technology "${technology}"
+            }
+        }
+    }
+}`;
+
+	it('checks the positional technology of a step', async () => {
+		const messages = await build(step('Kafka'), await loadedRadar(RADAR));
+		expect(messages).toEqual(["On hold in the tech radar: 'Kafka'."]);
+	});
+
+	it('looks up the protocol of a step technology written with a port', async () => {
+		const messages = await build(step('TLS:1521'), await loadedRadar(RADAR));
+		expect(messages).toEqual([]);
+	});
+
+	it('reports an unknown protocol of a step technology', async () => {
+		const messages = await build(step('Unknown:1521'), await loadedRadar(RADAR));
+		expect(messages).toEqual(["Not found in the tech radar: 'Unknown:1521'."]);
+	});
+
+	it('checks the technology declared as a property of a step', async () => {
+		const messages = await build(stepWithProperty('Kafka'), await loadedRadar(RADAR));
+		expect(messages).toEqual(["On hold in the tech radar: 'Kafka'."]);
+	});
+
+	it('suggests a radar label for a step property technology', async () => {
+		const messages = await build(stepWithProperty('Postgress'), await loadedRadar(RADAR));
+		expect(messages).toEqual(["Not found in the tech radar: 'Postgress'. Did you mean 'PostgreSQL'?"]);
+	});
+
+	it('looks up the protocol of a step property technology', async () => {
+		const messages = await build(stepWithProperty('TLS:1521'), await loadedRadar(RADAR));
+		expect(messages).toEqual([]);
+	});
+});
+
 describe('technology highlight', () => {
 	it('underlines only the offending name of a technology list', async () => {
 		const ranges = await buildRanges(declared('Kafka, Java'), await loadedRadar(RADAR));

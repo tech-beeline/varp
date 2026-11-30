@@ -494,8 +494,12 @@ function technologySources(node: AstNode): TechnologySource[] {
     };
 
     push(record.technology, node, 'technology');
-    for (const item of (record.techProps as any[] | undefined) ?? []) {
-        push(item?.value, item as AstNode, 'value');
+    for (const items of [record.techProps, record.techProp]) {
+        // A dynamic step names its property `techProp` (singular); every other
+        // element and relationship uses `techProps`.
+        for (const item of (items as any[] | undefined) ?? []) {
+            push(item?.value, item as AstNode, 'value');
+        }
     }
     ((record.technologyParts as unknown[] | undefined) ?? []).forEach((part, index) => {
         push(part, node, 'technologyParts', index);
@@ -1920,8 +1924,9 @@ export class C4Validator {
             const sources = technologySources(node);
             if (sources.length === 0) continue;
 
-            // Only a relationship may name the protocol and the port together.
-            const relationshipNode = isRelationship(node) || isImplicitRelationship(node);
+            // A relationship and a dynamic step both describe communication, so
+            // either may name the protocol and the port together.
+            const relationshipNode = isRelationship(node) || isImplicitRelationship(node) || isDynamicStep(node);
             const seen = new Set<string>();
             for (const source of sources) {
                 const key = source.name.toLowerCase();
